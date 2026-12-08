@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>乐跑助手 使用教程</title>
+<style>
+:root{
+  --bg:#0f1115; --card:#171a21; --line:#262b35; --fg:#e6e8ee;
+  --dim:#9aa3b2; --accent:#4c9aff; --ok:#39d98a; --warn:#ffb020; --bad:#ff5c5c;
+}
+*{box-sizing:border-box}
+body{
+  margin:0; padding:18px 16px 60px; background:var(--bg); color:var(--fg);
+  font:15px/1.75 -apple-system,"PingFang SC","Noto Sans CJK SC","Microsoft YaHei",sans-serif;
+  -webkit-text-size-adjust:100%;
+}
+.wrap{max-width:760px;margin:0 auto}
+h1{font-size:23px;margin:0 0 6px;line-height:1.35}
+.sub{color:var(--dim);font-size:13px;margin-bottom:22px}
+h2{
+  font-size:18px;margin:34px 0 12px;padding-left:11px;
+  border-left:4px solid var(--accent);line-height:1.4;
+}
+h3{font-size:15px;margin:22px 0 8px;color:#cfd6e4}
+p{margin:10px 0}
+ul,ol{margin:10px 0;padding-left:22px}
+li{margin:6px 0}
+code{
+  background:#20242d;padding:1px 6px;border-radius:5px;
+  font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13px;color:#8fd0ff;
+}
+pre{
+  background:#12151b;border:1px solid var(--line);border-radius:10px;
+  padding:13px 14px;overflow-x:auto;font-size:12.5px;line-height:1.65;
+  font-family:ui-monospace,Menlo,Consolas,monospace;color:#cfd6e4;
+}
+pre code{background:none;padding:0;color:inherit}
+table{width:100%;border-collapse:collapse;margin:14px 0;font-size:13.5px}
+th,td{border:1px solid var(--line);padding:9px 10px;text-align:left;vertical-align:top}
+th{background:#1d212a;font-weight:600;color:#cfd6e4}
+td{background:var(--card)}
+.card{
+  background:var(--card);border:1px solid var(--line);border-radius:12px;
+  padding:14px 16px;margin:14px 0;
+}
+.card.ok{border-color:#1f6b46}
+.card.warn{border-color:#7a5a12}
+.tip{color:var(--ok);font-weight:600}
+.warn-t{color:var(--warn);font-weight:600}
+.bad-t{color:var(--bad);font-weight:600}
+.flow{
+  background:var(--card);border:1px solid var(--line);border-radius:12px;
+  padding:14px 16px;margin:14px 0;font-size:14px;line-height:2
+}
+.flow b{color:var(--accent)}
+.tag{
+  display:inline-block;background:#20242d;color:var(--dim);
+  border-radius:6px;padding:2px 8px;font-size:12px;margin-right:6px
+}
+.foot{
+  margin-top:46px;padding-top:18px;border-top:1px solid var(--line);
+  color:var(--dim);font-size:13px;text-align:center
+}
+.foot b{color:var(--accent);font-size:15px}
+hr{border:0;border-top:1px solid var(--line);margin:30px 0}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<h1>乐跑助手 使用教程</h1>
+<div class="sub">版本 2.0.0 · 作者 b站-天罗山处</div>
+
+<h2>一、需要准备什么</h2>
+<table>
+<tr><th>项目</th><th>要求</th></tr>
+<tr><td>手机</td><td>已 Root，装了 <b>Magisk</b>（24 以上）</td></tr>
+<tr><td>Zygisk</td><td>Magisk 设置里 <b>Zygisk 开关打开</b></td></tr>
+<tr><td>步道乐跑</td><td>已安装并登录好账号</td></tr>
+<tr><td>本软件</td><td>压缩包里的 <code>LeRunAssistant.apk</code></td></tr>
+</table>
+<div class="card">
+<span class="tip">不需要</span> LSPosed、Shamiko、Xposed、Frida 客户端。<br>
+注入组件（gadget + 模块 + 脚本）全部内嵌在 APK 里，App 会自己部署到系统。
+</div>
+
+<h2>二、安装</h2>
+<ol>
+<li>安装 <code>LeRunAssistant.apk</code>，允许「未知来源」。</li>
+<li>首次打开会出现免责声明，看完点「我已阅读并同意」。</li>
+<li>点 <b>「部署 Hook 环境」</b>，等约 20 秒。按钮变成 <b>「注入 Hook」</b> 就说明部署好了。</li>
+<li>如果提示缺少组件，点「重新检测环境」，App 会自己把缺的补上。</li>
+</ol>
+<p>部署只需要做一次，以后换路线、重启手机都不用重做。</p>
+
+<h2>三、画路线（只需一次，可存多条）</h2>
+<p>点 <b>「绘制路线」</b> 进入地图页，有两种方式。</p>
+
+<h3>方式 A：手绘</h3>
+<p>在地图上沿道路依次打点 → 输入路线名 → 保存。适合你熟悉那条路、想精确控制轨迹。</p>
+
+<h3>方式 B：自动规划</h3>
+<ol>
+<li>进入绘制页，顶部切到 <b>「自动规划」</b>。</li>
+<li>点 <b>「定位」</b>，等地图移到你当前位置（需要定位权限）。</li>
+<li>选识别半径：<b>300m / 500m / 1km / 2km / 3km</b>。半径越大，下载的地图数据越多，识别越慢。</li>
+<li>点 <b>「识别道路」</b>，等进度条走完（第一次 10～40 秒，之后有缓存很快）。</li>
+<li>在地图上点<b>起点</b>，再点<b>终点</b>。</li>
+<li>App 自动沿真实道路算出一条路线，画在地图上。</li>
+<li>选形状：<b>单程 / 往返 / 环形</b>。</li>
+<li>输入名字 → 保存。</li>
+</ol>
+<div class="card ok">
+<b>原理</b><br>
+App 下载你周围那一小块地图瓦片，把白色和黄色的道路像素识别出来，在这些道路像素上跑 A* 最短路径，
+最后抽稀成平滑轨迹。<br>
+<span class="tip">全程在你手机本地计算</span>，不上传坐标、不请求路线接口，用的是和地图软件同一套道路数据。
+</div>
+<p>自动规划的线如果某段跑到小区里，把半径调小重新识别，或者改用手绘补几个点。</p>
+
+<h2>四、跑步流程（顺序绝对不能颠倒）</h2>
+<div class="flow">
+<b>①</b> 打开步道乐跑 → 点「开始跑步」→ 等里程数字开始跳<br>
+<b>②</b> 切回乐跑助手（步道乐跑留在后台，别划掉）<br>
+<b>③</b> 点「注入 Hook」→ 弹窗点「开始注入」→ 变成「✔ 注入成功」<br>
+<b>④</b> 点「选择路线」，选中一条（只能选一条）<br>
+<b>⑤</b> 点「开始乐跑」→ 切回步道乐跑，看里程有没有在涨
+</div>
+<div class="card warn">
+<b>做错顺序会怎样</b><br>
+<span class="bad-t">先注入、后开始跑步</span> → 目标会拒绝模拟位置，人一直在原地。<br>
+<span class="bad-t">注入完把步道乐跑划掉</span> → 注入随进程一起没了，要重新注入。
+</div>
+<p><b>中途想停</b>：回到乐跑助手点「停止乐跑」。目标 App 被关掉的话，推送服务会在 3 秒内自己停，按钮自动复位。</p>
+
+<h2>五、自动跟随（可选）</h2>
+<p>点 <b>「自动跟随」</b> 打开后：</p>
+<ul>
+<li>你进到步道乐跑的跑步页面 → 8 秒后自动注入并开始推送</li>
+<li>你离开跑步页面 → 自动停止</li>
+</ul>
+<p>适合不想来回切换的人。第一次用建议还是手动走一遍流程，确认能跑通。</p>
+
+<h2>六、自检与排错</h2>
+<p>App 每次打开会自动检查 10 项：Magisk、Zygisk、DenyList、目标是否在排除列表、模块是否安装、
+模块是否启用、gadget 文件、hook 脚本、配置文件。<b>缺什么补什么，补完会告诉你结果。</b></p>
+
+<h3>报错对照表</h3>
+<table>
+<tr><th>界面提示</th><th>原因</th><th>怎么处理</th></tr>
+<tr><td>目标未运行</td><td>步道乐跑没打开</td><td>打开它，点「开始跑步」</td></tr>
+<tr><td>未进跑步页</td><td>开了但没点开始跑步</td><td>点开始跑步，等里程数字出现</td></tr>
+<tr><td>注入组件缺失</td><td>gadget / 脚本没落地</td><td>点「重新检测环境」，自动补</td></tr>
+<tr><td>目标进程拒绝调试</td><td>壳在反注入</td><td>见下面「注入失败怎么办」</td></tr>
+<tr><td>一直在原位 / 位置不变</td><td>注入没真正生效</td><td>同上</td></tr>
+</table>
+
+<h3>注入失败怎么办</h3>
+<ol>
+<li>打开 Magisk → 设置 → 打开 <b>Zygisk</b>。</li>
+<li>Magisk → 设置 → <b>配置 DenyList</b> → 把「步道乐跑」勾上。</li>
+<li>同一页面把 <b>「遵守排除列表」关掉</b>（必须是关闭状态）。</li>
+<li>重启手机。</li>
+<li>打开乐跑助手 →「重新检测环境」→ 按流程重来。</li>
+</ol>
+
+<h3>诊断文件</h3>
+<p>出问题想把日志发我，路径：</p>
+<pre><code>/sdcard/Android/data/com.lerun.mock/files/diag.txt</code></pre>
+<p>用文件管理器找到它，直接发我就行。</p>
+
+<h2>七、配速波动与拟人化</h2>
+<p>这两个选项都在配速框下面，<b>只在推送的时候起作用</b>。</p>
+
+<h3>配速波动（秒/公里）</h3>
+<p>填 <b>8</b>，配速就在 4'52" 到 5'08" 之间慢慢摆动，一秒快一秒慢，像真人。<br>
+填 <b>0</b> 就是死死匀速——一直匀速反而比带波动更容易被看出来。</p>
+<p>原理是三段不同周期的正弦叠加（约 17 秒、6 秒、2 秒），每次开始跑都换一组随机起点，
+所以每条记录的节奏都不一样。</p>
+
+<h3>拟人化轨迹</h3>
+<p>勾上以后，推送的每个点会沿路线的垂直方向偏一点点：</p>
+<ul>
+<li><b>最多偏 1.15 米</b>，普通车道宽 3.5 米以上，压不到路边去</li>
+<li><b>三段频率叠加</b>（周期约 23 米、60 米、200 米），曲率一直在变，不会出现重复花纹</li>
+<li><b>出发和收尾各 40 米自动收拢</b>，起步和结束都贴回原路线</li>
+</ul>
+<div class="card warn">
+注意：<b>只在推送的时候生效，地图上画出来的路线不会变。</b><br>
+地图上那条线是规划轨迹，实际推送的点位是带小弯的版本。
+</div>
+
+<h2>八、注意事项</h2>
+<ul>
+<li>配速默认 <b>5'00"/km</b>，可以改。太快（比如 3 分开）的成绩反而扎眼。</li>
+<li>一次别跑几十公里，按正常人的量来。</li>
+<li>跑步全程保持步道乐跑进程存活，别清理后台。</li>
+<li>注入期间手机上其他用定位的软件（导航、外卖）也会收到模拟位置，跑完记得停掉。</li>
+<li>每条路线存下来可以反复用，不用每次重画。</li>
+</ul>
+
+<h2>九、文件校验</h2>
+<pre><code>文件：LeRunAssistant.apk
+大小：47,044,569 字节
+SHA-256：2ec4b427102b0ded79189e9435c047234d7f8804cb28797432840c32677f07fb
+签名 SHA-1：3f7cbac5a98834bfc266831267c1e545dc6dd6c7</code></pre>
+<p>装之前可以核对一下大小和 SHA-256，对不上说明文件传输时坏了，重新拷一次。</p>
+
+<h2>十、出问题找我</h2>
+<p>带上这几样，我能直接定位：</p>
+<ol>
+<li>界面上的报错文字（截图最好）</li>
+<li>上面那个 <code>diag.txt</code></li>
+<li>手机型号 + 安卓版本 + Magisk 版本</li>
+</ol>
+
+<div class="foot">
+有问题找 <b>b站-天罗山处</b>
+</div>
+
+</div>
+</body>
+</html>
