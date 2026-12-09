@@ -10,8 +10,9 @@
 
 | 文件 | 大小 | 说明 |
 | --- | --- | --- |
-| [LeRunAssistant.apk](LeRunAssistant.apk) | 46 MB | 主程序，注入模块已内置 |
-| [使用教程.md](使用教程.md) | 5 KB | 图文教程（Markdown） |
+| [LeRunAssistant.apk](LeRunAssistant.apk) | 47 MB | 主程序，注入模块已内置 |
+| [更新说明.md](更新说明.md) | 6 KB | 当前版本更新说明（2.9.x，含源码结构） |
+| [使用教程.md](使用教程.md) | 5 KB | 图文教程（Markdown，按 2.0.0 界面编写） |
 | [使用教程.html](使用教程.html) | 10 KB | 图文教程（手机浏览器直接看） |
 | [快速上手.txt](快速上手.txt) | 3 KB | 五步流程速查 |
 | [手动修复.txt](手动修复.txt) | 4 KB | 自检修不好时的排查手册 |
@@ -21,7 +22,7 @@
 SHA-256 校验：
 
 ```
-ec40a2978814c32c8b9ce21a847f4f0ff0682ae117fc93c2129785d9e0b38b2a  LeRunAssistant.apk
+faf2a5ef0537e34b71e89535114bc81e02dc935e243d19e6cd52fd669fc8acb5  LeRunAssistant.apk
 ```
 
 ```
@@ -31,9 +32,9 @@ certutil -hashfile LeRunAssistant.apk SHA256
 shasum -a 256 LeRunAssistant.apk
 ```
 
-APK 信息：包名 `com.lerun.mock` · 版本 2.0.0 (2) · minSdk 24 · targetSdk 32 · 签名 SHA-1 `3f7cbac5a98834bfc266831267c1e545dc6dd6c7` · 48,605,496 字节
+APK 信息：包名 `com.lerun.mock` · 版本 2.9.2 (31) · minSdk 24 · targetSdk 32 · 签名 SHA-1 `3f7cbac5a98834bfc266831267c1e545dc6dd6c7` · 49,142,133 字节
 
-> 与 1.0.0 同一签名证书，可直接覆盖安装（versionCode 已递增到 2）。
+> 签名证书与 1.0.0 / 2.0.0 一致，可直接覆盖安装（versionCode 31）。`更新说明.md` 的标题行仍写 2.9.1（30），实际包内是 **2.9.2 (31)**，以 `versionName` 和本文为准。
 
 ---
 
@@ -43,11 +44,27 @@ APK 信息：包名 `com.lerun.mock` · 版本 2.0.0 (2) · minSdk 24 · targetS
 - **环境自检**：启动先跑十三项检测，哪项不达标就指到对应设置页，支持「一键修复环境」
 - **跑前可调**：配速、里程、路线节奏在界面上填，下次点「开始乐跑」即生效
 - **停止即还原**：点「停止乐跑」自动清理模拟定位设置，手机定位恢复正常
+- **恢复真实定位**：一键停止接管坐标（写 `l1_off` 标记让注入脚本放行真实坐标），跑完想用导航时不用卸载环境
+- **root 方案兼容**：Magisk / KernelSU / APatch 都能认（KernelSU、APatch 需另装 Zygisk Next）
+- **后台常驻**：前台服务声明 location + dataSync，Android 14 上切后台不会被系统直接杀掉
 - **整机重启后仍可用**：模块开机加载，不需要每次重新部署
 
 ---
 
 ## 更新日志
+
+### v2.9.2（2026-12-09）
+
+- **恢复真实定位**：主界面新增「恢复真实定位（停止接管坐标）」，点一下即停止推送 → 写 `l1_off` 标记 → 注入脚本放行真实坐标；再点「开始乐跑」恢复接管（root 模式自动清 `l1_off`）
+- **界面收敛**：去掉进入主界面时的「没有 root」弹窗、注入诊断弹窗、自检弹窗，改为状态栏一行提示 / toast + 黄字，只保留首次权限说明、退出清理、路线选择、使用说明、临时 root 流程这几个必要弹窗
+- **性能**：自检每进程只跑一次（原来每次回前台都重跑整轮 root 探测）；KernelSU 环境不再执行必然失败的 Magisk 命令
+- **KernelSU / APatch 适配**（2.9.0）：按 `/data/adb/ksud`、`/data/adb/ksu`、`/data/adb/ap` 识别 root 方案，新增 `EnvCheck.rootKind()` / `zygiskProvider()`；KernelSU 需另装 Zygisk Next，提示语不再引导去点 Magisk 开关；自检报告多两行
+- **后台常驻**（2.8.x）：`RunService` 补 `foregroundServiceType="location|dataSync"`（缺了 Android 14 会直接杀前台服务，这是「切后台就停」的主因）、补齐 `FOREGROUND_SERVICE_LOCATION` / `DATA_SYNC` / `POST_NOTIFICATIONS` / `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` 权限、加入 Doze 白名单
+- **坐标修正**（2.7.x）：路线点存 GCJ-02，旧版推送前又转了一次 WGS-84，整体偏几百米；现统一按 GCJ 推送。推送改常驻 root 通道，不再每点 fork 一次 `su`
+- **注入可靠性**（2.6.x）：修复 `gadget_ctl.sh reload` 把 `libgcore.config` 覆盖成 777 字节空脚本导致 hook 未加载；修复工具误报「缺少注入脚本」
+- **抓包能力**（2.5.x，内部协议分析用）：多 ClassLoader 补挂 `okhttp3` / `Retrofit` / `HttpURLConnection` / `Retina bleSink`，覆盖 13 个接口，支持外部补丁 `ext.js`
+- 已知限制：无 root 模式暂不可用（乐跑禁用高德模拟定位开关）；每日次数由服务端限制（有效记录需 ≥1500 米、配速 9 分内）；协议层提交不可行（`beforeRunV260` / `stopRunV278` 请求体 AES 加密，密钥在壳的 native 层）
+- 完整说明见 [更新说明.md](更新说明.md)
 
 ### v2.0.0（2026-12-09）
 
@@ -67,8 +84,8 @@ APK 信息：包名 `com.lerun.mock` · 版本 2.0.0 (2) · minSdk 24 · targetS
 
 | 项目 | 要求 |
 | --- | --- |
-| 手机 | 已 root，**Magisk 26 以上**（推荐 31+） |
-| Zygisk | Magisk 设置里 **打开** |
+| 手机 | 已 root，**Magisk 26 以上**（推荐 31+），或 KernelSU / APatch |
+| Zygisk | Magisk 设置里 **打开**；KernelSU / APatch 需装 **Zygisk Next** |
 | 遵守排除列表 | Magisk 设置里 **关闭**（开着会跳过 DenyList 里的应用，注入进不去） |
 | 步道乐跑 | 手机上本来就装有，且能正常登录 |
 
@@ -155,11 +172,12 @@ APK 信息：包名 `com.lerun.mock` · 版本 2.0.0 (2) · minSdk 24 · targetS
 
 ```
 .
-├── LeRunAssistant.apk   主程序（46 MB，内置 Gadget 注入模块）
+├── LeRunAssistant.apk   主程序（47 MB，内置 Gadget 注入模块）
 ├── SHA256.txt           校验和
 ├── 使用教程.md / .html   图文教程
 ├── 快速上手.txt          五步流程速查
 ├── 手动修复.txt          排查手册
+├── 更新说明.md           当前版本（2.9.x）更新说明
 ├── 更新说明-完整版-v2.0.0.txt  v2.0.0 完整说明
 ├── 更新日志-v2.txt       v2.0.0 改动明细
 ├── 使用说明.md           作者原始使用说明（纯文本版）
