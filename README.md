@@ -11,6 +11,7 @@
 | 文件 | 大小 | 说明 |
 | --- | --- | --- |
 | [LeRunAssistant.apk](LeRunAssistant.apk) | 48 MB | 主程序，注入器与 hook 脚本已内置 |
+| [更新说明-V4.0.md](更新说明-V4.0.md) | 6 KB | V4.0 更新说明（界面重排、内置临时 root、frida 注入、验证码登录） |
 | [更新说明-V3.2.md](更新说明-V3.2.md) | 7 KB | V3.2 更新说明（本轮修复 + 功能一览 + 登录态取法） |
 | [更新说明-V3.0.md](更新说明-V3.0.md) | 10 KB | V3.0 更新说明（两种模式、ptrace 注入、轨迹模型） |
 | [更新说明.md](更新说明.md) | 6 KB | 2.9.x 更新说明（含源码结构） |
@@ -24,7 +25,7 @@
 SHA-256 校验：
 
 ```
-fd91dd90a83981091088e64036408462253335241cd217141e7c25d275b1cce9  LeRunAssistant.apk
+2ceb174763d85657d4decb2a45c27f17242c7a7b024d4f9a1e6a7749fee9035a  LeRunAssistant.apk
 ```
 
 ```
@@ -34,16 +35,17 @@ certutil -hashfile LeRunAssistant.apk SHA256
 shasum -a 256 LeRunAssistant.apk
 ```
 
-APK 信息：包名 `com.lerun.mock` · 版本 3.2 (53) · minSdk 24 · targetSdk 32 · 签名 SHA-1 `3f7cbac5a98834bfc266831267c1e545dc6dd6c7` · 50,113,621 字节
+APK 信息：包名 `com.lerun.mock` · 版本 4.0 (95) · minSdk 24 · targetSdk 32 · 签名 SHA-1 `3f7cbac5a98834bfc266831267c1e545dc6dd6c7` · 49,622,040 字节
 
-> 签名证书与之前各版一致，可直接覆盖安装（versionCode 已到 53）。
+> 签名证书与之前各版一致，可直接覆盖安装（versionCode 已到 95）。
 
 ---
 
 ## 特性
 
 - **两种模式**：Root 模式（在乐跑里换坐标）与无 ROOT 模式（后台直接提交），互相独立，随时切换
-- **临时 root 也能注入**（V3 新增）：内置 ptrace 注入器 + hook 脚本，不依赖 Zygisk，不用重启
+- **临时 root 也能注入**：内置 frida-inject（ptrace 直注）+ hook 脚本，不依赖 Zygisk，不用重启
+- **内置临时 root**（V4）：`assets/ts/` 带一整套内核载荷（同「刷机天山」），没 root 也能在 App 里直接拿一次临时权限
 - **零依赖注入**：Gadget 模块直接内置在 APK 里，部署即用，不与其他 Zygisk 模块抢 Hook
 - **环境自检**：启动先跑十三项检测，哪项不达标就指到对应设置页，支持「一键修复环境」
 - **跑前可调**：配速、里程、路线节奏在界面上填，下次点「开始乐跑」即生效
@@ -56,6 +58,18 @@ APK 信息：包名 `com.lerun.mock` · 版本 3.2 (53) · minSdk 24 · targetSd
 ---
 
 ## 更新日志
+
+### v4.0（2026-12-10）
+
+- **界面重排**：入口收敛为起始页（`StartActivity`）、主界面、无 ROOT 模式（`nr.NrActivity`）、打卡（`ClockActivity` / `AutoClockActivity`）、工具（`ToolsActivity`）、刷机天山面板（`TsActivity`）
+- **内置临时 root**：`assets/ts/` 直接带一整套内核载荷（`ictimer`、`ek-fam-5.10/5.15/6.1`、`ek-uid0`、`athens`、`run_core.sh`、`ksu_handoff.sh`、`safemode.sh`、`cleanup.sh`），与独立工具「刷机天山」同一套 —— 没 root 的手机在本 App 里就能拿一次临时权限，仍会核对 `uname -r` 与 KASLR slide
+- **注入器换成 frida-inject**：`assets/hook/` 为 `frida-inject` + `gadget.gz` + `hook.enc` + `module.enc`，ptrace 直注，不依赖 Zygisk、不用重启
+- **短信验证码登录**：发码 → 验证码登录 → 拿会话；服务端发码接口停用时直接提示
+- **刷新令牌**：读文件时带出 refresh token，token 过期先用它换新票，换票失败才要求重新登录；界面写明真正生效的 `access_token` 有时只有抓包才看得到
+- **后台自动注入**：`nr.AutoInjectService` 后台盯着步道乐跑，一启动就注入（可关）；`nr.RunKeepAlive` 负责保活
+- **一键清除残留状态**：Root 模式与无 ROOT 模式的残留互不影响，可分别清或一键清
+- 绘制页改为内置 WebView 地图（`assets/draw/` 带 leaflet + `roads.js`）；新增 `REQUEST_INSTALL_PACKAGES` 权限，工具页下载后直接弹安装
+- 本版包内未附更新说明，详细内容见 [更新说明-V4.0.md](更新说明-V4.0.md)（按包内结构整理）
 
 ### v3.2（2026-12-10）
 
@@ -207,12 +221,13 @@ APK 信息：包名 `com.lerun.mock` · 版本 3.2 (53) · minSdk 24 · targetSd
 
 ```
 .
-├── LeRunAssistant.apk   主程序（48 MB，内置注入器与 hook 脚本）
+├── LeRunAssistant.apk   主程序（48 MB，内置 frida 注入器、hook 脚本与临时 root 载荷）
 ├── SHA256.txt           校验和
 ├── 使用教程.md / .html   图文教程
 ├── 快速上手.txt          五步流程速查
 ├── 手动修复.txt          排查手册
-├── 更新说明-V3.2.md      当前版本（3.2）更新说明
+├── 更新说明-V4.0.md      当前版本（4.0）更新说明
+├── 更新说明-V3.2.md      3.2 更新说明
 ├── 更新说明-V3.0.md      3.0 更新说明
 ├── 更新说明.md           2.9.x 更新说明
 ├── 更新说明-完整版-v2.0.0.txt  v2.0.0 完整说明
