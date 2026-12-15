@@ -1,0 +1,21 @@
+# SPORTS_TASK_STUDENT
+
+表名: `SPORTS_TASK_STUDENT`
+
+字段数: 11
+
+| 字段 | 类型 |
+|---|---|
+| _id | INTEGER |
+| UID | INTEGER |
+| TEACHER_ID | INTEGER |
+| TASK_ID | INTEGER |
+| NAME | TEXT |
+| STUDENT_NUM | TEXT |
+| RANK | INTEGER |
+| GRADE_TIME | TEXT |
+| RESULT | INTEGER |
+| ROUND_NUM | INTEGER |
+| STATUS | INTEGER |
+
+> 本表数据行数见 01-文档/步道乐跑-私有目录全量挖掘报告-20261214.md

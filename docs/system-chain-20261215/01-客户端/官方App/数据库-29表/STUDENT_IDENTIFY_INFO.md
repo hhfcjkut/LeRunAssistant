@@ -1,0 +1,27 @@
+# STUDENT_IDENTIFY_INFO
+
+表名: `STUDENT_IDENTIFY_INFO`
+
+字段数: 17
+
+| 字段 | 类型 |
+|---|---|
+| _id | INTEGER |
+| UID | INTEGER |
+| ROLE | INTEGER |
+| SCHOOL_NAME | TEXT |
+| ACADEMY_NAME | TEXT |
+| AUTH_TYPE | INTEGER |
+| SCHOO_ID | INTEGER |
+| ACADEMY_ID | INTEGER |
+| NAME | TEXT |
+| STUDENT_NUM | TEXT |
+| SEX | TEXT |
+| GRADE | TEXT |
+| GRADE_ID | INTEGER |
+| AVATAR | TEXT |
+| AVATAR_DB | TEXT |
+| SCHOOL_PASSWORD | TEXT |
+| AUTH_PHOTO | TEXT |
+
+> 本表数据行数见 01-文档/步道乐跑-私有目录全量挖掘报告-20261214.md

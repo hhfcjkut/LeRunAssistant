@@ -1,0 +1,30 @@
+# QUESTION_MODEL
+
+表名: `QUESTION_MODEL`
+
+字段数: 20
+
+| 字段 | 类型 |
+|---|---|
+| _id | INTEGER |
+| ID | TEXT |
+| PLAN_ID | TEXT |
+| PAPER_ID | TEXT |
+| BANK_ID | TEXT |
+| CURRENT_ID | TEXT |
+| CONTENT | TEXT |
+| BANK_NAME | TEXT |
+| INDEX | INTEGER |
+| STATUS | INTEGER |
+| TYPE | INTEGER |
+| OPTIONS_STR | TEXT |
+| ANSWER_DETAIL | TEXT |
+| RIGHT_ANSWERS | TEXT |
+| ANSWER | TEXT |
+| IS_CURRENT | INTEGER |
+| IS_ENSURE | INTEGER |
+| MODE | INTEGER |
+| FILE_TYPE | INTEGER |
+| FILE_DETAIL | TEXT |
+
+> 本表数据行数见 01-文档/步道乐跑-私有目录全量挖掘报告-20261214.md

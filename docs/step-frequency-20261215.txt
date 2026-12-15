@@ -1,0 +1,3240 @@
+================================================================================
+步道乐跑 · 手机晃动 / 步频检测：相关代码与参数汇总
+导出日期：2026-12-15
+================================================================================
+
+说明：
+  本文件汇集官方 App（4.3.3 / versionCode 233，脱壳真 dex 反编译）以及助手端中
+  与“步数 / 步频 / 晃动 / 活动状态 / 传感器采集 / 作弊规则”有关的代码与参数。
+  前半部分为结论与参数表，后半部分为 smali / Java 源码摘录（每行带原文件行号）。
+
+--------------------------------------------------------------------------------
+一、结论速览
+--------------------------------------------------------------------------------
+1) 官方 App 的步数采集是“两级”：
+   A. 首选：系统计步传感器 TYPE_STEP_DETECTOR（Android sensor type = 18），
+      注册采样率 2（SENSOR_DELAY_GAME）。
+      事件 values[0] == 1.0 时记一步：
+        z9/a.onSensorChanged -> z9/a$a.b() -> z9/b.b() -> z9/b.n()
+        -> z9/b$a.b(I) -> RunHelper.b(I)
+      RunHelper.b(I): 若 M0() 为真（跑步中）则 l++（总步数 step_num）；
+      若当前已有有效定位 y1 != null，则 w1++（有定位时的步数）。
+   B. 回退：若 m8/e.b(ctx) 判定不支持 / 计步器注册失败，z9/b.k() 改注册
+      加速度传感器 TYPE_ACCELEROMETER（type = 1），采样率 2；
+      由 z9/a 的 b(F) / c(FF) 峰值检测推算步数，最终仍进 RunHelper.b(I)。
+
+2) 晃动（shake）检测：
+   在加速度计回调 z9/a.h(SensorEvent) 中：
+     - 两次处理最小间隔 70 ms（0x46）；
+     - 取当前加速度 (ax,ay,az) 与上一次的差 (dx,dy,dz)，
+       计算 delta = sqrt(dx^2+dy^2+dz^2) / dt_ms * 10000；
+     - delta >= 3000（0xbb8）即触发一次晃动回调：
+         t.a() -> z9/b.a() -> z9/b$a.a() -> RunHelper.a() -> m++（shake_num）
+     - 日志输出“摇晃次数：N”。
+   RunHelper.a() 同样先检查 M0()，只在跑步进行中累加。
+
+3) 活动状态分类（与步频/晃动同时使用的第三类信号）：
+   - z9/a 对加速度事件：每 >=100 ms 取一次加速度模长 sqrt(x^2+y^2+z^2)，
+     存入列表 x（最多 180 个，约 18 秒窗口）；
+   - 方法 d() 算列表相对均值的“平均绝对偏差”（MAD），再分级：
+        MAD > 5.0          -> u=2
+        2.0 < MAD <= 5.0   -> u=1
+        1.5 <= MAD <= 2.0  -> u=3
+        MAD < 1.5          -> u=0
+   - 通过 z9/a$a.c(I) -> z9/b.c(I) -> m(I) -> z9/b$a.d(I) -> RunHelper.d(I)，
+     写入 RunHelper 字段 o1。
+   - RunHelper$e.onTick 中，plan=1 的 CheatMonitoringRule 会把 o1 追加进 R 列表；
+     RunHelper.S() 统计该列表中的活动状态。
+
+4) 落库 / 提交：
+   - RunHelper.d0() 保存本地记录时：
+       LocalDirectionRunRecord.step_num   = l
+       LocalDirectionRunRecord.shake_num  = m
+       LocalDirectionRunRecord.perStep    = Gson(StepInfo l1)
+       LocalDirectionRunRecord.sensor_path = 传感器数据文件路径
+   - 恢复/续跑时：l = step_num，m = shake_num（RunHelper 的恢复代码）。
+   - StepInfo: {"interval":60,"list":[...]}；interval=60 秒，
+     list 每满 60 秒追加一次“本分钟步数增量”（RunHelper$e.onTick，usedTime % 60 == 0）。
+   - SensorInfo 表字段：time, lat, lng, ax, ay, az, gx, gy, gz（9 个字段）。
+      RunHelper.b0() 累计最多记录 160 条 SensorInfo（含当前定位 + 加速度/陀螺仪）。
+   - 官方 stopRun 组装代码（school_run_record_detail/d.smali）加入了 step_num 与
+     step_info（step_info 为空时补 {"interval":60,"list":[]}）。
+     官方 stopRun 组装代码里未见独立的 shake_num 字段（shake_num 存在本地记录中）；
+     助手端在提交 map 里额外传入 "shake_num":"0"。
+
+5) 相关下发的参数（beforeRun / RunHelpData）：
+   - stepLength = 0.5（米/步，用于距离与步数换算）
+   - android_gps_max_distance = 30.0；android_gps_start_precision = 30.0；
+     android_gps_log_precision = 100.0；android_gps_process_precision = 100.0；
+     android_gps_level = 0
+   - 风控开关（RunHelpData 实际字段）：
+     is_check_deepkonw / is_check_face / is_check_geedevice / is_check_geetest /
+     is_check_shumeng / is_check_time
+     （部分旧文档写的 is_check_device 在 RunHelpData 实体中不存在，代码里是 is_check_geedevice）
+   - run_check: ArrayList<CheatMonitoringRule>，客户端每 tick 按 plan 分发：
+       plan=1 -> RunHelper.S()  读 R 列表（活动状态 o1）
+       plan=4 -> RunHelper.T()  读 l（总步数）与 step_num / used_time 等
+       plan=5 -> RunHelper.U()  读 l 与 used_time
+       plan=6 -> RunHelper.V()  读 w1（有定位步数）与 step_num
+   - CheatMonitoringRule 实体共 12 个字段（文档旧稿写 13 个，按 smali 为准）：
+       plan, check_num, index_num, inteval_distance, inteval_time,
+       inteval_value, inteval_result, is_cheat, is_stop, is_stop_result,
+       step_num, used_time
+   - android_cheats：BeforeRunResponse 中的数组，客户端只展示（BeforeRunFragment），不执行。
+   - gyroscope_type：为 1 时与陀螺仪采集相关；相关文档提到 run_gyroscope 上传路径。
+   - 样本学校 791：run_check 为空、android_cheats=[]，上述 plan 规则一条都不触发。
+
+6) 助手端（lerun）生成与提交：
+   - RunSession: step_num = round(distanceKm * 1000 / 0.5)
+     step_info = stepInfoJson(distanceKm, usedTime)（interval=60，list 按分钟）
+     shake_num = "0"（写死在提交 map 里）
+   - TrackGen.stepInfo(km, usedSec)：总步数 = round(km*1000/0.5)；
+     按分钟均分，每分钟乘 0.94~1.06 的随机抖动，最后一分钟补齐总数。
+   - 注：助手端没有真正采集手机传感器；这些值由轨迹距离/时间算出来后提交。
+
+--------------------------------------------------------------------------------
+二、官方源码摘录
+--------------------------------------------------------------------------------
+
+
+====================================================================================================
+2.1 z9/a.smali（传感器监听 + 步频回退 + 晃动 + 活动分级）
+来源: /tmp/realdx/z9/a.smali（全文 1086 行）
+====================================================================================================
+    1| .class public Lz9/a;
+    2| .super Ljava/lang/Object;
+    3| .source "SourceFile"
+    4| 
+    5| # interfaces
+    6| .implements Landroid/hardware/SensorEventListener;
+    7| 
+    8| 
+    9| # annotations
+   10| .annotation system Ldalvik/annotation/MemberClasses;
+   11|     value = {
+   12|         Lz9/a$a;
+   13|     }
+   14| .end annotation
+   15| 
+   16| 
+   17| # static fields
+   18| .field public static final C:I = 0x46
+   19| 
+   20| .field public static final D:I = 0xbb8
+   21| 
+   22| 
+   23| # instance fields
+   24| .field public A:F
+   25| 
+   26| .field public B:F
+   27| 
+   28| .field public a:Lr9/r;
+   29| 
+   30| .field public b:[F
+   31| 
+   32| .field public final c:I
+   33| 
+   34| .field public d:[F
+   35| 
+   36| .field public e:I
+   37| 
+   38| .field public f:Z
+   39| 
+   40| .field public g:I
+   41| 
+   42| .field public h:I
+   43| 
+   44| .field public i:Z
+   45| 
+   46| .field public j:F
+   47| 
+   48| .field public k:F
+   49| 
+   50| .field public l:J
+   51| 
+   52| .field public m:J
+   53| 
+   54| .field public n:J
+   55| 
+   56| .field public o:F
+   57| 
+   58| .field public p:F
+   59| 
+   60| .field public final q:F
+   61| 
+   62| .field public r:F
+   63| 
+   64| .field public s:I
+   65| 
+   66| .field public t:Lz9/a$a;
+   67| 
+   68| .field public u:I
+   69| 
+   70| .field public v:J
+   71| 
+   72| .field public final w:I
+   73| 
+   74| .field public x:Ljava/util/LinkedList;
+   75|     .annotation system Ldalvik/annotation/Signature;
+   76|         value = {
+   77|             "Ljava/util/LinkedList<",
+   78|             "Ljava/lang/Float;",
+   79|             ">;"
+   80|         }
+   81|     .end annotation
+   82| .end field
+   83| 
+   84| .field public y:J
+   85| 
+   86| .field public z:F
+   87| 
+   88| 
+   89| # direct methods
+   90| .method public constructor <init>()V
+   91|     .registers 5
+   92| 
+   93|     .line 1
+   94|     invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+   95| 
+   96|     const/4 v0, 0x3
+   97| 
+   98|     new-array v0, v0, [F
+   99| 
+  100|     .line 2
+  101|     iput-object v0, p0, Lz9/a;->b:[F
+  102| 
+  103|     const/4 v0, 0x4
+  104| 
+  105|     .line 3
+  106|     iput v0, p0, Lz9/a;->c:I
+  107| 
+  108|     new-array v0, v0, [F
+  109| 
+  110|     .line 4
+  111|     iput-object v0, p0, Lz9/a;->d:[F
+  112| 
+  113|     const/4 v0, 0x0
+  114| 
+  115|     .line 5
+  116|     iput v0, p0, Lz9/a;->e:I
+  117| 
+  118|     .line 6
+  119|     iput-boolean v0, p0, Lz9/a;->f:Z
+  120| 
+  121|     .line 7
+  122|     iput v0, p0, Lz9/a;->g:I
+  123| 
+  124|     .line 8
+  125|     iput v0, p0, Lz9/a;->h:I
+  126| 
+  127|     .line 9
+  128|     iput-boolean v0, p0, Lz9/a;->i:Z
+  129| 
+  130|     const/4 v1, 0x0
+  131| 
+  132|     .line 10
+  133|     iput v1, p0, Lz9/a;->j:F
+  134| 
+  135|     .line 11
+  136|     iput v1, p0, Lz9/a;->k:F
+  137| 
+  138|     const-wide/16 v2, 0x0
+  139| 
+  140|     .line 12
+  141|     iput-wide v2, p0, Lz9/a;->l:J
+  142| 
+  143|     .line 13
+  144|     iput-wide v2, p0, Lz9/a;->m:J
+  145| 
+  146|     .line 14
+  147|     iput-wide v2, p0, Lz9/a;->n:J
+  148| 
+  149|     .line 15
+  150|     iput v1, p0, Lz9/a;->o:F
+  151| 
+  152|     .line 16
+  153|     iput v1, p0, Lz9/a;->p:F
+  154| 
+  155|     const v1, 0x3fa66666    # 1.3f
+  156| 
+  157|     .line 17
+  158|     iput v1, p0, Lz9/a;->q:F
+  159| 
+  160|     const/high16 v1, 0x40000000    # 2.0f
+  161| 
+  162|     .line 18
+  163|     iput v1, p0, Lz9/a;->r:F
+  164| 
+  165|     const/16 v1, 0xfa
+  166| 
+  167|     .line 19
+  168|     iput v1, p0, Lz9/a;->s:I
+  169| 
+  170|     .line 20
+  171|     iput v0, p0, Lz9/a;->u:I
+  172| 
+  173|     .line 21
+  174|     iput-wide v2, p0, Lz9/a;->v:J
+  175| 
+  176|     const/16 v0, 0x64
+  177| 
+  178|     .line 22
+  179|     iput v0, p0, Lz9/a;->w:I
+  180| 
+  181|     .line 23
+  182|     new-instance v0, Ljava/util/LinkedList;
+  183| 
+  184|     invoke-direct {v0}, Ljava/util/LinkedList;-><init>()V
+  185| 
+  186|     iput-object v0, p0, Lz9/a;->x:Ljava/util/LinkedList;
+  187| 
+  188|     return-void
+  189| .end method
+  190| 
+  191| 
+  192| # virtual methods
+  193| .method public a([FI)F
+  194|     .registers 6
+  195| 
+  196|     const/4 v0, 0x0
+  197| 
+  198|     const/4 v1, 0x0
+  199| 
+  200|     :goto_2
+  201|     if-ge v1, p2, :cond_a
+  202| 
+  203|     .line 1
+  204|     aget v2, p1, v1
+  205| 
+  206|     add-float/2addr v0, v2
+  207| 
+  208|     add-int/lit8 v1, v1, 0x1
+  209| 
+  210|     goto :goto_2
+  211| 
+  212|     :cond_a
+  213|     const/high16 p1, 0x40800000    # 4.0f
+  214| 
+  215|     div-float/2addr v0, p1
+  216| 
+  217|     const/high16 p2, 0x41000000    # 8.0f
+  218| 
+  219|     cmpl-float v1, v0, p2
+  220| 
+  221|     if-ltz v1, :cond_17
+  222| 
+  223|     const p1, 0x4089999a    # 4.3f
+  224| 
+  225|     goto :goto_41
+  226| 
+  227|     :cond_17
+  228|     const/high16 v1, 0x40e00000    # 7.0f
+  229| 
+  230|     cmpl-float v2, v0, v1
+  231| 
+  232|     if-ltz v2, :cond_25
+  233| 
+  234|     cmpg-float p2, v0, p2
+  235| 
+  236|     if-gez p2, :cond_25
+  237| 
+  238|     const p1, 0x40533333    # 3.3f
+  239| 
+  240|     goto :goto_41
+  241| 
+  242|     :cond_25
+  243|     cmpl-float p2, v0, p1
+  244| 
+  245|     if-ltz p2, :cond_31
+  246| 
+  247|     cmpg-float p2, v0, v1
+  248| 
+  249|     if-gez p2, :cond_31
+  250| 
+  251|     const p1, 0x40133333    # 2.3f
+  252| 
+  253|     goto :goto_41
+  254| 
+  255|     :cond_31
+  256|     const/high16 p2, 0x40400000    # 3.0f
+  257| 
+  258|     cmpl-float p2, v0, p2
+  259| 
+  260|     if-ltz p2, :cond_3e
+  261| 
+  262|     cmpg-float p1, v0, p1
+  263| 
+  264|     if-gez p1, :cond_3e
+  265| 
+  266|     const/high16 p1, 0x40000000    # 2.0f
+  267| 
+  268|     goto :goto_41
+  269| 
+  270|     :cond_3e
+  271|     const p1, 0x3fa66666    # 1.3f
+  272| 
+  273|     :goto_41
+  274|     return p1
+  275| .end method
+  276| 
+  277| .method public b(F)V
+  278|     .registers 8
+  279| 
+  280|     .line 1
+  281|     iget v0, p0, Lz9/a;->p:F
+  282| 
+  283|     const/4 v1, 0x0
+  284| 
+  285|     cmpl-float v1, v0, v1
+  286| 
+  287|     if-nez v1, :cond_a
+  288| 
+  289|     .line 2
+  290|     iput p1, p0, Lz9/a;->p:F
+  291| 
+  292|     goto :goto_5c
+  293| 
+  294|     .line 3
+  295|     :cond_a
+  296|     invoke-virtual {p0, p1, v0}, Lz9/a;->c(FF)Z
+  297| 
+  298|     move-result v0
+  299| 
+  300|     if-eqz v0, :cond_5c
+  301| 
+  302|     .line 4
+  303|     iget-wide v0, p0, Lz9/a;->l:J
+  304| 
+  305|     iput-wide v0, p0, Lz9/a;->m:J
+  306| 
+  307|     .line 5
+  308|     invoke-static {}, Ljava/lang/System;->currentTimeMillis()J
+  309| 
+  310|     move-result-wide v0
+  311| 
+  312|     iput-wide v0, p0, Lz9/a;->n:J
+  313| 
+  314|     .line 6
+  315|     iget-wide v2, p0, Lz9/a;->m:J
+  316| 
+  317|     sub-long v2, v0, v2
+  318| 
+  319|     iget v4, p0, Lz9/a;->s:I
+  320| 
+  321|     int-to-long v4, v4
+  322| 
+  323|     cmp-long v2, v2, v4
+  324| 
+  325|     if-ltz v2, :cond_39
+  326| 
+  327|     iget v2, p0, Lz9/a;->j:F
+  328| 
+  329|     iget v3, p0, Lz9/a;->k:F
+  330| 
+  331|     sub-float/2addr v2, v3
+  332| 
+  333|     iget v3, p0, Lz9/a;->r:F
+  334| 
+  335|     cmpl-float v2, v2, v3
+  336| 
+  337|     if-ltz v2, :cond_39
+  338| 
+  339|     .line 7
+  340|     iput-wide v0, p0, Lz9/a;->l:J
+  341| 
+  342|     .line 8
+  343|     iget-object v0, p0, Lz9/a;->t:Lz9/a$a;
+  344| 
+  345|     if-eqz v0, :cond_39
+  346| 
+  347|     .line 9
+  348|     invoke-interface {v0}, Lz9/a$a;->b()V
+  349| 
+  350|     .line 10
+  351|     :cond_39
+  352|     iget-wide v0, p0, Lz9/a;->n:J
+  353| 
+  354|     iget-wide v2, p0, Lz9/a;->m:J
+  355| 
+  356|     sub-long v2, v0, v2
+  357| 
+  358|     iget v4, p0, Lz9/a;->s:I
+  359| 
+  360|     int-to-long v4, v4
+  361| 
+  362|     cmp-long v2, v2, v4
+  363| 
+  364|     if-ltz v2, :cond_5c
+  365| 
+  366|     iget v2, p0, Lz9/a;->j:F
+  367| 
+  368|     iget v3, p0, Lz9/a;->k:F
+  369| 
+  370|     sub-float v4, v2, v3
+  371| 
+  372|     const v5, 0x3fa66666    # 1.3f
+  373| 
+  374|     cmpl-float v4, v4, v5
+  375| 
+  376|     if-ltz v4, :cond_5c
+  377| 
+  378|     .line 11
+  379|     iput-wide v0, p0, Lz9/a;->l:J
+  380| 
+  381|     sub-float/2addr v2, v3
+  382| 
+  383|     .line 12
+  384|     invoke-virtual {p0, v2}, Lz9/a;->f(F)F
+  385| 
+  386|     move-result v0
+  387| 
+  388|     iput v0, p0, Lz9/a;->r:F
+  389| 
+  390|     .line 13
+  391|     :cond_5c
+  392|     :goto_5c
+  393|     iput p1, p0, Lz9/a;->p:F
+  394| 
+  395|     return-void
+  396| .end method
+  397| 
+  398| .method public c(FF)Z
+  399|     .registers 8
+  400| 
+  401|     .line 1
+  402|     iget-boolean v0, p0, Lz9/a;->f:Z
+  403| 
+  404|     iput-boolean v0, p0, Lz9/a;->i:Z
+  405| 
+  406|     cmpl-float p1, p1, p2
+  407| 
+  408|     const/4 v1, 0x1
+  409| 
+  410|     const/4 v2, 0x0
+  411| 
+  412|     if-ltz p1, :cond_12
+  413| 
+  414|     .line 2
+  415|     iput-boolean v1, p0, Lz9/a;->f:Z
+  416| 
+  417|     .line 3
+  418|     iget p1, p0, Lz9/a;->g:I
+  419| 
+  420|     add-int/2addr p1, v1
+  421| 
+  422|     iput p1, p0, Lz9/a;->g:I
+  423| 
+  424|     goto :goto_1a
+  425| 
+  426|     .line 4
+  427|     :cond_12
+  428|     iget p1, p0, Lz9/a;->g:I
+  429| 
+  430|     iput p1, p0, Lz9/a;->h:I
+  431| 
+  432|     .line 5
+  433|     iput v2, p0, Lz9/a;->g:I
+  434| 
+  435|     .line 6
+  436|     iput-boolean v2, p0, Lz9/a;->f:Z
+  437| 
+  438|     .line 7
+  439|     :goto_1a
+  440|     iget-boolean p1, p0, Lz9/a;->f:Z
+  441| 
+  442|     if-nez p1, :cond_2e
+  443| 
+  444|     if-eqz v0, :cond_2e
+  445| 
+  446|     iget v3, p0, Lz9/a;->h:I
+  447| 
+  448|     const/4 v4, 0x2
+  449| 
+  450|     if-ge v3, v4, :cond_2b
+  451| 
+  452|     const/high16 v3, 0x41900000    # 18.0f
+  453| 
+  454|     cmpl-float v3, p2, v3
+  455| 
+  456|     if-ltz v3, :cond_2e
+  457| 
+  458|     .line 8
+  459|     :cond_2b
+  460|     iput p2, p0, Lz9/a;->j:F
+  461| 
+  462|     return v1
+  463| 
+  464|     :cond_2e
+  465|     if-nez v0, :cond_34
+  466| 
+  467|     if-eqz p1, :cond_34
+  468| 
+  469|     .line 9
+  470|     iput p2, p0, Lz9/a;->k:F
+  471| 
+  472|     :cond_34
+  473|     return v2
+  474| .end method
+  475| 
+  476| .method public d()F
+  477|     .registers 9
+  478| 
+  479|     const/4 v0, 0x0
+  480| 
+  481|     const/4 v1, 0x0
+  482| 
+  483|     move v2, v0
+  484| 
+  485|     move v3, v1
+  486| 
+  487|     :goto_4
+  488|     const/16 v4, 0xb4
+  489| 
+  490|     if-ge v2, v4, :cond_18
+  491| 
+  492|     .line 1
+  493|     iget-object v4, p0, Lz9/a;->x:Ljava/util/LinkedList;
+  494| 
+  495|     invoke-virtual {v4, v2}, Ljava/util/LinkedList;->get(I)Ljava/lang/Object;
+  496| 
+  497|     move-result-object v4
+  498| 
+  499|     check-cast v4, Ljava/lang/Float;
+  500| 
+  501|     invoke-virtual {v4}, Ljava/lang/Float;->floatValue()F
+  502| 
+  503|     move-result v4
+  504| 
+  505|     add-float/2addr v3, v4
+  506| 
+  507|     add-int/lit8 v2, v2, 0x1
+  508| 
+  509|     goto :goto_4
+  510| 
+  511|     :cond_18
+  512|     const/high16 v2, 0x43340000    # 180.0f
+  513| 
+  514|     div-float/2addr v3, v2
+  515| 
+  516|     move v5, v1
+  517| 
+  518|     :goto_1c
+  519|     if-ge v0, v4, :cond_35
+  520| 
+  521|     .line 2
+  522|     iget-object v6, p0, Lz9/a;->x:Ljava/util/LinkedList;
+  523| 
+  524|     invoke-virtual {v6, v0}, Ljava/util/LinkedList;->get(I)Ljava/lang/Object;
+  525| 
+  526|     move-result-object v6
+  527| 
+  528|     check-cast v6, Ljava/lang/Float;
+  529| 
+  530|     invoke-virtual {v6}, Ljava/lang/Float;->floatValue()F
+  531| 
+  532|     move-result v6
+  533| 
+  534|     sub-float/2addr v6, v3
+  535| 
+  536|     cmpg-float v7, v6, v1
+  537| 
+  538|     if-gez v7, :cond_31
+  539| 
+  540|     sub-float v6, v1, v6
+  541| 
+  542|     :cond_31
+  543|     add-float/2addr v5, v6
+  544| 
+  545|     add-int/lit8 v0, v0, 0x1
+  546| 
+  547|     goto :goto_1c
+  548| 
+  549|     :cond_35
+  550|     div-float/2addr v5, v2
+  551| 
+  552|     return v5
+  553| .end method
+  554| 
+  555| .method public e(Lz9/a$a;)V
+  556|     .registers 2
+  557| 
+  558|     .line 1
+  559|     iput-object p1, p0, Lz9/a;->t:Lz9/a$a;
+  560| 
+  561|     return-void
+  562| .end method
+  563| 
+  564| .method public f(F)F
+  565|     .registers 8
+  566| 
+  567|     .line 1
+  568|     iget v0, p0, Lz9/a;->r:F
+  569| 
+  570|     .line 2
+  571|     iget v1, p0, Lz9/a;->e:I
+  572| 
+  573|     const/4 v2, 0x4
+  574| 
+  575|     const/4 v3, 0x1
+  576| 
+  577|     if-ge v1, v2, :cond_10
+  578| 
+  579|     .line 3
+  580|     iget-object v2, p0, Lz9/a;->d:[F
+  581| 
+  582|     aput p1, v2, v1
+  583| 
+  584|     add-int/2addr v1, v3
+  585| 
+  586|     .line 4
+  587|     iput v1, p0, Lz9/a;->e:I
+  588| 
+  589|     goto :goto_28
+  590| 
+  591|     .line 5
+  592|     :cond_10
+  593|     iget-object v0, p0, Lz9/a;->d:[F
+  594| 
+  595|     invoke-virtual {p0, v0, v2}, Lz9/a;->a([FI)F
+  596| 
+  597|     move-result v0
+  598| 
+  599|     :goto_16
+  600|     if-ge v3, v2, :cond_23
+  601| 
+  602|     .line 6
+  603|     iget-object v1, p0, Lz9/a;->d:[F
+  604| 
+  605|     add-int/lit8 v4, v3, -0x1
+  606| 
+  607|     aget v5, v1, v3
+  608| 
+  609|     aput v5, v1, v4
+  610| 
+  611|     add-int/lit8 v3, v3, 0x1
+  612| 
+  613|     goto :goto_16
+  614| 
+  615|     .line 7
+  616|     :cond_23
+  617|     iget-object v1, p0, Lz9/a;->d:[F
+  618| 
+  619|     const/4 v2, 0x3
+  620| 
+  621|     aput p1, v1, v2
+  622| 
+  623|     :goto_28
+  624|     return v0
+  625| .end method
+  626| 
+  627| .method public g(Lr9/r;)V
+  628|     .registers 2
+  629| 
+  630|     .line 1
+  631|     iput-object p1, p0, Lz9/a;->a:Lr9/r;
+  632| 
+  633|     return-void
+  634| .end method
+  635| 
+  636| .method public h(Landroid/hardware/SensorEvent;)V
+  637|     .registers 9
+  638| 
+  639|     .line 1
+  640|     invoke-static {}, Ljava/lang/System;->currentTimeMillis()J
+  641| 
+  642|     move-result-wide v0
+  643| 
+  644|     .line 2
+  645|     iget-wide v2, p0, Lz9/a;->y:J
+  646| 
+  647|     sub-long v2, v0, v2
+  648| 
+  649|     const-wide/16 v4, 0x46
+  650| 
+  651|     cmp-long v4, v2, v4
+  652| 
+  653|     if-gez v4, :cond_f
+  654| 
+  655|     return-void
+  656| 
+  657|     .line 3
+  658|     :cond_f
+  659|     iput-wide v0, p0, Lz9/a;->y:J
+  660| 
+  661|     .line 4
+  662|     iget-object p1, p1, Landroid/hardware/SensorEvent;->values:[F
+  663| 
+  664|     const/4 v0, 0x0
+  665| 
+  666|     aget v0, p1, v0
+  667| 
+  668|     const/4 v1, 0x1
+  669| 
+  670|     .line 5
+  671|     aget v1, p1, v1
+  672| 
+  673|     const/4 v4, 0x2
+  674| 
+  675|     .line 6
+  676|     aget p1, p1, v4
+  677| 
+  678|     .line 7
+  679|     iget v4, p0, Lz9/a;->z:F
+  680| 
+  681|     sub-float v4, v0, v4
+  682| 
+  683|     .line 8
+  684|     iget v5, p0, Lz9/a;->A:F
+  685| 
+  686|     sub-float v5, v1, v5
+  687| 
+  688|     .line 9
+  689|     iget v6, p0, Lz9/a;->B:F
+  690| 
+  691|     sub-float v6, p1, v6
+  692| 
+  693|     .line 10
+  694|     iput v0, p0, Lz9/a;->z:F
+  695| 
+  696|     .line 11
+  697|     iput v1, p0, Lz9/a;->A:F
+  698| 
+  699|     .line 12
+  700|     iput p1, p0, Lz9/a;->B:F
+  701| 
+  702|     mul-float/2addr v4, v4
+  703| 
+  704|     mul-float/2addr v5, v5
+  705| 
+  706|     add-float/2addr v4, v5
+  707| 
+  708|     mul-float/2addr v6, v6
+  709| 
+  710|     add-float/2addr v4, v6
+  711| 
+  712|     float-to-double v0, v4
+  713| 
+  714|     .line 13
+  715|     invoke-static {v0, v1}, Ljava/lang/Math;->sqrt(D)D
+  716| 
+  717|     move-result-wide v0
+  718| 
+  719|     long-to-double v2, v2
+  720| 
+  721|     div-double/2addr v0, v2
+  722| 
+  723|     const-wide v2, 0x40c3880000000000L    # 10000.0
+  724| 
+  725|     mul-double/2addr v0, v2
+  726| 
+  727|     const-wide v2, 0x40a7700000000000L    # 3000.0
+  728| 
+  729|     cmpl-double p1, v0, v2
+  730| 
+  731|     if-ltz p1, :cond_50
+  732| 
+  733|     .line 14
+  734|     iget-object p1, p0, Lz9/a;->t:Lz9/a$a;
+  735| 
+  736|     if-eqz p1, :cond_50
+  737| 
+  738|     .line 15
+  739|     invoke-interface {p1}, Lz9/a$a;->a()V
+  740| 
+  741|     :cond_50
+  742|     return-void
+  743| .end method
+  744| 
+  745| .method public onAccuracyChanged(Landroid/hardware/Sensor;I)V
+  746|     .registers 3
+  747| 
+  748|     return-void
+  749| .end method
+  750| 
+  751| .method public onSensorChanged(Landroid/hardware/SensorEvent;)V
+  752|     .registers 21
+  753| 
+  754|     move-object/from16 v0, p0
+  755| 
+  756|     move-object/from16 v1, p1
+  757| 
+  758|     .line 1
+  759|     iget-object v2, v1, Landroid/hardware/SensorEvent;->sensor:Landroid/hardware/Sensor;
+  760| 
+  761|     invoke-virtual {v2}, Landroid/hardware/Sensor;->getType()I
+  762| 
+  763|     move-result v2
+  764| 
+  765|     const/4 v3, 0x0
+  766| 
+  767|     const/16 v4, 0x12
+  768| 
+  769|     if-ne v2, v4, :cond_23
+  770| 
+  771|     .line 2
+  772|     iget-object v1, v1, Landroid/hardware/SensorEvent;->values:[F
+  773| 
+  774|     aget v1, v1, v3
+  775| 
+  776|     float-to-double v1, v1
+  777| 
+  778|     const-wide/high16 v3, 0x3ff0000000000000L    # 1.0
+  779| 
+  780|     cmpl-double v1, v1, v3
+  781| 
+  782|     if-nez v1, :cond_114
+  783| 
+  784|     .line 3
+  785|     iget-object v1, v0, Lz9/a;->t:Lz9/a$a;
+  786| 
+  787|     if-eqz v1, :cond_114
+  788| 
+  789|     .line 4
+  790|     invoke-interface {v1}, Lz9/a$a;->b()V
+  791| 
+  792|     goto/16 :goto_114
+  793| 
+  794|     :cond_23
+  795|     const/4 v4, 0x4
+  796| 
+  797|     const-wide/32 v5, 0xf4240
+  798| 
+  799|     const/4 v7, 0x2
+  800| 
+  801|     const/4 v8, 0x1
+  802| 
+  803|     if-ne v2, v4, :cond_51
+  804| 
+  805|     .line 5
+  806|     iget-object v2, v0, Lz9/a;->a:Lr9/r;
+  807| 
+  808|     if-eqz v2, :cond_114
+  809| 
+  810|     .line 6
+  811|     new-instance v2, Ljava/util/Date;
+  812| 
+  813|     invoke-direct {v2}, Ljava/util/Date;-><init>()V
+  814| 
+  815|     invoke-virtual {v2}, Ljava/util/Date;->getTime()J
+  816| 
+  817|     move-result-wide v9
+  818| 
+  819|     iget-wide v11, v1, Landroid/hardware/SensorEvent;->timestamp:J
+  820| 
+  821|     invoke-static {}, Ljava/lang/System;->nanoTime()J
+  822| 
+  823|     move-result-wide v13
+  824| 
+  825|     sub-long/2addr v11, v13
+  826| 
+  827|     div-long/2addr v11, v5
+  828| 
+  829|     add-long v17, v9, v11
+  830| 
+  831|     .line 7
+  832|     iget-object v13, v0, Lz9/a;->a:Lr9/r;
+  833| 
+  834|     iget-object v1, v1, Landroid/hardware/SensorEvent;->values:[F
+  835| 
+  836|     aget v14, v1, v3
+  837| 
+  838|     aget v15, v1, v8
+  839| 
+  840|     aget v16, v1, v7
+  841| 
+  842|     invoke-interface/range {v13 .. v18}, Lr9/r;->c(FFFJ)V
+  843| 
+  844|     goto/16 :goto_114
+  845| 
+  846|     :cond_51
+  847|     if-ne v2, v8, :cond_114
+  848| 
+  849|     .line 8
+  850|     invoke-virtual/range {p0 .. p1}, Lz9/a;->h(Landroid/hardware/SensorEvent;)V
+  851| 
+  852|     .line 9
+  853|     iget-object v2, v0, Lz9/a;->a:Lr9/r;
+  854| 
+  855|     if-eqz v2, :cond_7a
+  856| 
+  857|     .line 10
+  858|     new-instance v2, Ljava/util/Date;
+  859| 
+  860|     invoke-direct {v2}, Ljava/util/Date;-><init>()V
+  861| 
+  862|     invoke-virtual {v2}, Ljava/util/Date;->getTime()J
+  863| 
+  864|     move-result-wide v9
+  865| 
+  866|     iget-wide v11, v1, Landroid/hardware/SensorEvent;->timestamp:J
+  867| 
+  868|     invoke-static {}, Ljava/lang/System;->nanoTime()J
+  869| 
+  870|     move-result-wide v13
+  871| 
+  872|     sub-long/2addr v11, v13
+  873| 
+  874|     div-long/2addr v11, v5
+  875| 
+  876|     add-long v17, v9, v11
+  877| 
+  878|     .line 11
+  879|     iget-object v13, v0, Lz9/a;->a:Lr9/r;
+  880| 
+  881|     iget-object v2, v1, Landroid/hardware/SensorEvent;->values:[F
+  882| 
+  883|     aget v14, v2, v3
+  884| 
+  885|     aget v15, v2, v8
+  886| 
+  887|     aget v16, v2, v7
+  888| 
+  889|     invoke-interface/range {v13 .. v18}, Lr9/r;->e(FFFJ)V
+  890| 
+  891|     :cond_7a
+  892|     move v2, v3
+  893| 
+  894|     :goto_7b
+  895|     const/4 v4, 0x3
+  896| 
+  897|     if-ge v2, v4, :cond_89
+  898| 
+  899|     .line 12
+  900|     iget-object v4, v0, Lz9/a;->b:[F
+  901| 
+  902|     iget-object v5, v1, Landroid/hardware/SensorEvent;->values:[F
+  903| 
+  904|     aget v5, v5, v2
+  905| 
+  906|     aput v5, v4, v2
+  907| 
+  908|     add-int/lit8 v2, v2, 0x1
+  909| 
+  910|     goto :goto_7b
+  911| 
+  912|     .line 13
+  913|     :cond_89
+  914|     iget-object v1, v0, Lz9/a;->b:[F
+  915| 
+  916|     aget v2, v1, v3
+  917| 
+  918|     aget v5, v1, v3
+  919| 
+  920|     mul-float/2addr v2, v5
+  921| 
+  922|     aget v5, v1, v8
+  923| 
+  924|     aget v6, v1, v8
+  925| 
+  926|     mul-float/2addr v5, v6
+  927| 
+  928|     add-float/2addr v2, v5
+  929| 
+  930|     aget v5, v1, v7
+  931| 
+  932|     aget v1, v1, v7
+  933| 
+  934|     mul-float/2addr v5, v1
+  935| 
+  936|     add-float/2addr v2, v5
+  937| 
+  938|     float-to-double v1, v2
+  939| 
+  940|     invoke-static {v1, v2}, Ljava/lang/Math;->sqrt(D)D
+  941| 
+  942|     move-result-wide v1
+  943| 
+  944|     double-to-float v1, v1
+  945| 
+  946|     iput v1, v0, Lz9/a;->o:F
+  947| 
+  948|     .line 14
+  949|     invoke-virtual {v0, v1}, Lz9/a;->b(F)V
+  950| 
+  951|     .line 15
+  952|     invoke-static {}, Ljava/lang/System;->currentTimeMillis()J
+  953| 
+  954|     move-result-wide v1
+  955| 
+  956|     iget-wide v5, v0, Lz9/a;->v:J
+  957| 
+  958|     sub-long/2addr v1, v5
+  959| 
+  960|     const-wide/16 v5, 0x64
+  961| 
+  962|     cmp-long v1, v1, v5
+  963| 
+  964|     if-gez v1, :cond_b5
+  965| 
+  966|     return-void
+  967| 
+  968|     .line 16
+  969|     :cond_b5
+  970|     iget-object v1, v0, Lz9/a;->x:Ljava/util/LinkedList;
+  971| 
+  972|     invoke-virtual {v1}, Ljava/util/LinkedList;->size()I
+  973| 
+  974|     move-result v1
+  975| 
+  976|     const/16 v2, 0xb4
+  977| 
+  978|     if-ge v1, v2, :cond_cb
+  979| 
+  980|     .line 17
+  981|     iget-object v1, v0, Lz9/a;->x:Ljava/util/LinkedList;
+  982| 
+  983|     iget v2, v0, Lz9/a;->o:F
+  984| 
+  985|     invoke-static {v2}, Ljava/lang/Float;->valueOf(F)Ljava/lang/Float;
+  986| 
+  987|     move-result-object v2
+  988| 
+  989|     invoke-virtual {v1, v2}, Ljava/util/LinkedList;->add(Ljava/lang/Object;)Z
+  990| 
+  991|     goto :goto_105
+  992| 
+  993|     .line 18
+  994|     :cond_cb
+  995|     iget-object v1, v0, Lz9/a;->x:Ljava/util/LinkedList;
+  996| 
+  997|     invoke-virtual {v1}, Ljava/util/LinkedList;->removeFirst()Ljava/lang/Object;
+  998| 
+  999|     .line 19
+ 1000|     iget-object v1, v0, Lz9/a;->x:Ljava/util/LinkedList;
+ 1001| 
+ 1002|     iget v2, v0, Lz9/a;->o:F
+ 1003| 
+ 1004|     invoke-static {v2}, Ljava/lang/Float;->valueOf(F)Ljava/lang/Float;
+ 1005| 
+ 1006|     move-result-object v2
+ 1007| 
+ 1008|     invoke-virtual {v1, v2}, Ljava/util/LinkedList;->addLast(Ljava/lang/Object;)V
+ 1009| 
+ 1010|     .line 20
+ 1011|     invoke-virtual/range {p0 .. p0}, Lz9/a;->d()F
+ 1012| 
+ 1013|     move-result v1
+ 1014| 
+ 1015|     const/high16 v2, 0x40000000    # 2.0f
+ 1016| 
+ 1017|     cmpl-float v5, v1, v2
+ 1018| 
+ 1019|     const/high16 v6, 0x40a00000    # 5.0f
+ 1020| 
+ 1021|     if-lez v5, :cond_ee
+ 1022| 
+ 1023|     cmpg-float v5, v1, v6
+ 1024| 
+ 1025|     if-gtz v5, :cond_ee
+ 1026| 
+ 1027|     .line 21
+ 1028|     iput v8, v0, Lz9/a;->u:I
+ 1029| 
+ 1030|     goto :goto_105
+ 1031| 
+ 1032|     :cond_ee
+ 1033|     cmpl-float v5, v1, v6
+ 1034| 
+ 1035|     if-lez v5, :cond_f5
+ 1036| 
+ 1037|     .line 22
+ 1038|     iput v7, v0, Lz9/a;->u:I
+ 1039| 
+ 1040|     goto :goto_105
+ 1041| 
+ 1042|     :cond_f5
+ 1043|     cmpg-float v2, v1, v2
+ 1044| 
+ 1045|     if-gtz v2, :cond_103
+ 1046| 
+ 1047|     float-to-double v1, v1
+ 1048| 
+ 1049|     const-wide/high16 v5, 0x3ff8000000000000L    # 1.5
+ 1050| 
+ 1051|     cmpl-double v1, v1, v5
+ 1052| 
+ 1053|     if-ltz v1, :cond_103
+ 1054| 
+ 1055|     .line 23
+ 1056|     iput v4, v0, Lz9/a;->u:I
+ 1057| 
+ 1058|     goto :goto_105
+ 1059| 
+ 1060|     .line 24
+ 1061|     :cond_103
+ 1062|     iput v3, v0, Lz9/a;->u:I
+ 1063| 
+ 1064|     .line 25
+ 1065|     :goto_105
+ 1066|     iget-object v1, v0, Lz9/a;->t:Lz9/a$a;
+ 1067| 
+ 1068|     if-eqz v1, :cond_10e
+ 1069| 
+ 1070|     .line 26
+ 1071|     iget v2, v0, Lz9/a;->u:I
+ 1072| 
+ 1073|     invoke-interface {v1, v2}, Lz9/a$a;->c(I)V
+ 1074| 
+ 1075|     .line 27
+ 1076|     :cond_10e
+ 1077|     invoke-static {}, Ljava/lang/System;->currentTimeMillis()J
+ 1078| 
+ 1079|     move-result-wide v1
+ 1080| 
+ 1081|     iput-wide v1, v0, Lz9/a;->v:J
+ 1082| 
+ 1083|     :cond_114
+ 1084|     :goto_114
+ 1085|     return-void
+ 1086| .end method
+    --- (line 1086)
+
+====================================================================================================
+2.2 z9/b.smali（计步器 / 加速度计 / 陀螺仪 注册与切换）
+来源: /tmp/realdx/z9/b.smali（全文 521 行）
+====================================================================================================
+    1| .class public Lz9/b;
+    2| .super Ljava/lang/Object;
+    3| .source "SourceFile"
+    4| 
+    5| # interfaces
+    6| .implements Lz9/a$a;
+    7| 
+    8| 
+    9| # annotations
+   10| .annotation system Ldalvik/annotation/MemberClasses;
+   11|     value = {
+   12|         Lz9/b$a;
+   13|     }
+   14| .end annotation
+   15| 
+   16| 
+   17| # instance fields
+   18| .field public a:Landroid/hardware/SensorManager;
+   19| 
+   20| .field public b:I
+   21| 
+   22| .field public c:Lz9/a;
+   23| 
+   24| .field public d:Lr9/r;
+   25| 
+   26| .field public e:Landroid/hardware/Sensor;
+   27| 
+   28| .field public f:Lz9/b$a;
+   29| 
+   30| 
+   31| # direct methods
+   32| .method public constructor <init>(Lr9/r;)V
+   33|     .registers 2
+   34| 
+   35|     .line 1
+   36|     invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+   37| 
+   38|     .line 2
+   39|     iput-object p1, p0, Lz9/b;->d:Lr9/r;
+   40| 
+   41|     .line 3
+   42|     invoke-virtual {p0}, Lz9/b;->i()V
+   43| 
+   44|     return-void
+   45| .end method
+   46| 
+   47| 
+   48| # virtual methods
+   49| .method public a()V
+   50|     .registers 2
+   51| 
+   52|     .line 1
+   53|     iget-object v0, p0, Lz9/b;->f:Lz9/b$a;
+   54| 
+   55|     if-eqz v0, :cond_7
+   56| 
+   57|     .line 2
+   58|     invoke-interface {v0}, Lz9/b$a;->a()V
+   59| 
+   60|     :cond_7
+   61|     return-void
+   62| .end method
+   63| 
+   64| .method public b()V
+   65|     .registers 1
+   66| 
+   67|     .line 1
+   68|     invoke-virtual {p0}, Lz9/b;->n()V
+   69| 
+   70|     return-void
+   71| .end method
+   72| 
+   73| .method public c(I)V
+   74|     .registers 2
+   75| 
+   76|     .line 1
+   77|     invoke-virtual {p0, p1}, Lz9/b;->m(I)V
+   78| 
+   79|     return-void
+   80| .end method
+   81| 
+   82| .method public d()V
+   83|     .registers 3
+   84| 
+   85|     .line 1
+   86|     iget-object v0, p0, Lz9/b;->c:Lz9/a;
+   87| 
+   88|     if-eqz v0, :cond_f
+   89| 
+   90|     const-string v0, "cancelValueCallBack"
+   91| 
+   92|     .line 2
+   93|     invoke-static {v0}, Lcom/lptiyu/tanke/utils/w0;->g(Ljava/lang/String;)V
+   94| 
+   95|     .line 3
+   96|     iget-object v0, p0, Lz9/b;->c:Lz9/a;
+   97| 
+   98|     const/4 v1, 0x0
+   99| 
+  100|     invoke-virtual {v0, v1}, Lz9/a;->g(Lr9/r;)V
+  101| 
+  102|     :cond_f
+  103|     return-void
+  104| .end method
+  105| 
+  106| .method public final e()V
+  107|     .registers 3
+  108| 
+  109|     .line 1
+  110|     iget-object v0, p0, Lz9/b;->a:Landroid/hardware/SensorManager;
+  111| 
+  112|     if-nez v0, :cond_12
+  113| 
+  114|     .line 2
+  115|     invoke-static {}, Lcom/lptiyu/tanke/application/RunApplication;->getInstance()Lcom/lptiyu/tanke/application/RunApplication;
+  116| 
+  117|     move-result-object v0
+  118| 
+  119|     const-string v1, "sensor"
+  120| 
+  121|     invoke-virtual {v0, v1}, Landroid/app/Application;->getSystemService(Ljava/lang/String;)Ljava/lang/Object;
+  122| 
+  123|     move-result-object v0
+  124| 
+  125|     check-cast v0, Landroid/hardware/SensorManager;
+  126| 
+  127|     iput-object v0, p0, Lz9/b;->a:Landroid/hardware/SensorManager;
+  128| 
+  129|     .line 3
+  130|     :cond_12
+  131|     iget-object v0, p0, Lz9/b;->c:Lz9/a;
+  132| 
+  133|     if-nez v0, :cond_20
+  134| 
+  135|     .line 4
+  136|     new-instance v0, Lz9/a;
+  137| 
+  138|     invoke-direct {v0}, Lz9/a;-><init>()V
+  139| 
+  140|     iput-object v0, p0, Lz9/b;->c:Lz9/a;
+  141| 
+  142|     .line 5
+  143|     invoke-virtual {v0, p0}, Lz9/a;->e(Lz9/a$a;)V
+  144| 
+  145|     :cond_20
+  146|     return-void
+  147| .end method
+  148| 
+  149| .method public f()Z
+  150|     .registers 6
+  151| 
+  152|     .line 1
+  153|     invoke-virtual {p0}, Lz9/b;->e()V
+  154| 
+  155|     .line 2
+  156|     iget-object v0, p0, Lz9/b;->a:Landroid/hardware/SensorManager;
+  157| 
+  158|     const/4 v1, 0x0
+  159| 
+  160|     if-eqz v0, :cond_41
+  161| 
+  162|     iget-object v0, p0, Lz9/b;->c:Lz9/a;
+  163| 
+  164|     if-eqz v0, :cond_41
+  165| 
+  166|     iget v0, p0, Lz9/b;->b:I
+  167| 
+  168|     const/4 v2, 0x1
+  169| 
+  170|     if-ne v0, v2, :cond_41
+  171| 
+  172|     .line 3
+  173|     invoke-virtual {p0}, Lz9/b;->j()V
+  174| 
+  175|     .line 4
+  176|     invoke-static {}, Lo9/b;->getContext()Landroid/content/Context;
+  177| 
+  178|     move-result-object v0
+  179| 
+  180|     invoke-static {v0}, Lm8/e;->a(Landroid/content/Context;)Z
+  181| 
+  182|     move-result v0
+  183| 
+  184|     if-eqz v0, :cond_3b
+  185| 
+  186|     const-string v0, "registerGyroscopeSensor isGyroScopeSensorSupport yes"
+  187| 
+  188|     .line 5
+  189|     invoke-static {v0}, Lcom/lptiyu/tanke/utils/w0;->g(Ljava/lang/String;)V
+  190| 
+  191|     .line 6
+  192|     iget-object v0, p0, Lz9/b;->e:Landroid/hardware/Sensor;
+  193| 
+  194|     if-nez v0, :cond_30
+  195| 
+  196|     .line 7
+  197|     iget-object v0, p0, Lz9/b;->a:Landroid/hardware/SensorManager;
+  198| 
+  199|     const/4 v1, 0x4
+  200| 
+  201|     invoke-virtual {v0, v1}, Landroid/hardware/SensorManager;->getDefaultSensor(I)Landroid/hardware/Sensor;
+  202| 
+  203|     move-result-object v0
+  204| 
+  205|     iput-object v0, p0, Lz9/b;->e:Landroid/hardware/Sensor;
+  206| 
+  207|     .line 8
+  208|     :cond_30
+  209|     iget-object v0, p0, Lz9/b;->a:Landroid/hardware/SensorManager;
+  210| 
+  211|     iget-object v1, p0, Lz9/b;->c:Lz9/a;
+  212| 
+  213|     iget-object v3, p0, Lz9/b;->e:Landroid/hardware/Sensor;
+  214| 
+  215|     const/4 v4, 0x2
+  216| 
+  217|     invoke-virtual {v0, v1, v3, v4}, Landroid/hardware/SensorManager;->registerListener(Landroid/hardware/SensorEventListener;Landroid/hardware/Sensor;I)Z
+  218| 
+  219|     return v2
+  220| 
+  221|     :cond_3b
+  222|     const-string v0, "registerGyroscopeSensor isGyroScopeSensorSupport not"
+  223| 
+  224|     .line 9
+  225|     invoke-static {v0}, Lcom/lptiyu/tanke/utils/w0;->g(Ljava/lang/String;)V
+  226| 
+  227|     return v1
+  228| 
+  229|     :cond_41
+  230|     const-string v0, "registerGyroscopeSensor fail"
+  231| 
+  232|     .line 10
+  233|     invoke-static {v0}, Lcom/lptiyu/tanke/utils/w0;->g(Ljava/lang/String;)V
+  234| 
+  235|     return v1
+  236| .end method
+  237| 
+  238| .method public g()V
+  239|     .registers 4
+  240| 
+  241|     .line 1
+  242|     iget-object v0, p0, Lz9/b;->a:Landroid/hardware/SensorManager;
+  243| 
+  244|     const/4 v1, 0x0
+  245| 
+  246|     if-eqz v0, :cond_c
+  247| 
+  248|     .line 2
+  249|     iget-object v2, p0, Lz9/b;->c:Lz9/a;
+  250| 
+  251|     invoke-virtual {v0, v2}, Landroid/hardware/SensorManager;->unregisterListener(Landroid/hardware/SensorEventListener;)V
+  252| 
+  253|     .line 3
+  254|     iput-object v1, p0, Lz9/b;->a:Landroid/hardware/SensorManager;
+  255| 
+  256|     .line 4
+  257|     :cond_c
+  258|     invoke-virtual {p0}, Lz9/b;->d()V
+  259| 
+  260|     .line 5
+  261|     iget-object v0, p0, Lz9/b;->c:Lz9/a;
+  262| 
+  263|     if-eqz v0, :cond_18
+  264| 
+  265|     .line 6
+  266|     invoke-virtual {v0, v1}, Lz9/a;->e(Lz9/a$a;)V
+  267| 
+  268|     .line 7
+  269|     iput-object v1, p0, Lz9/b;->c:Lz9/a;
+  270| 
+  271|     :cond_18
+  272|     return-void
+  273| .end method
+  274| 
+  275| .method public h(Lz9/b$a;)V
+  276|     .registers 2
+  277| 
+  278|     .line 1
+  279|     iput-object p1, p0, Lz9/b;->f:Lz9/b$a;
+  280| 
+  281|     return-void
+  282| .end method
+  283| 
+  284| .method public final i()V
+  285|     .registers 6
+  286| 
+  287|     .line 1
+  288|     invoke-virtual {p0}, Lz9/b;->e()V
+  289| 
+  290|     .line 2
+  291|     invoke-static {}, Lcom/lptiyu/tanke/application/RunApplication;->getInstance()Lcom/lptiyu/tanke/application/RunApplication;
+  292| 
+  293|     move-result-object v0
+  294| 
+  295|     invoke-static {v0}, Lm8/e;->b(Landroid/content/Context;)Z
+  296| 
+  297|     move-result v0
+  298| 
+  299|     if-eqz v0, :cond_36
+  300| 
+  301|     .line 3
+  302|     iget-object v0, p0, Lz9/b;->a:Landroid/hardware/SensorManager;
+  303| 
+  304|     const/16 v1, 0x12
+  305| 
+  306|     invoke-virtual {v0, v1}, Landroid/hardware/SensorManager;->getDefaultSensor(I)Landroid/hardware/Sensor;
+  307| 
+  308|     move-result-object v0
+  309| 
+  310|     if-eqz v0, :cond_32
+  311| 
+  312|     .line 4
+  313|     iget-object v2, p0, Lz9/b;->a:Landroid/hardware/SensorManager;
+  314| 
+  315|     iget-object v3, p0, Lz9/b;->c:Lz9/a;
+  316| 
+  317|     const/4 v4, 0x2
+  318| 
+  319|     invoke-virtual {v2, v3, v0, v4}, Landroid/hardware/SensorManager;->registerListener(Landroid/hardware/SensorEventListener;Landroid/hardware/Sensor;I)Z
+  320| 
+  321|     move-result v0
+  322| 
+  323|     if-nez v0, :cond_26
+  324| 
+  325|     .line 5
+  326|     invoke-virtual {p0}, Lz9/b;->k()V
+  327| 
+  328|     goto :goto_39
+  329| 
+  330|     .line 6
+  331|     :cond_26
+  332|     iput v1, p0, Lz9/b;->b:I
+  333| 
+  334|     .line 7
+  335|     invoke-static {}, Lx9/c;->d()Lx9/c;
+  336| 
+  337|     move-result-object v0
+  338| 
+  339|     const-string v1, " \u4f7f\u7528\u8ba1\u6b65\u5668 "
+  340| 
+  341|     invoke-virtual {v0, v1}, Lx9/c;->l(Ljava/lang/String;)V
+  342| 
+  343|     goto :goto_39
+  344| 
+  345|     .line 8
+  346|     :cond_32
+  347|     invoke-virtual {p0}, Lz9/b;->k()V
+  348| 
+  349|     goto :goto_39
+  350| 
+  351|     .line 9
+  352|     :cond_36
+  353|     invoke-virtual {p0}, Lz9/b;->k()V
+  354| 
+  355|     :goto_39
+  356|     return-void
+  357| .end method
+  358| 
+  359| .method public j()V
+  360|     .registers 3
+  361| 
+  362|     .line 1
+  363|     iget-object v0, p0, Lz9/b;->c:Lz9/a;
+  364| 
+  365|     if-eqz v0, :cond_10
+  366| 
+  367|     const-string v0, "setValueCallBack"
+  368| 
+  369|     .line 2
+  370|     invoke-static {v0}, Lcom/lptiyu/tanke/utils/w0;->g(Ljava/lang/String;)V
+  371| 
+  372|     .line 3
+  373|     iget-object v0, p0, Lz9/b;->c:Lz9/a;
+  374| 
+  375|     iget-object v1, p0, Lz9/b;->d:Lr9/r;
+  376| 
+  377|     invoke-virtual {v0, v1}, Lz9/a;->g(Lr9/r;)V
+  378| 
+  379|     :cond_10
+  380|     return-void
+  381| .end method
+  382| 
+  383| .method public final k()V
+  384|     .registers 6
+  385| 
+  386|     .line 1
+  387|     invoke-virtual {p0}, Lz9/b;->e()V
+  388| 
+  389|     .line 2
+  390|     invoke-static {}, Lx9/c;->d()Lx9/c;
+  391| 
+  392|     move-result-object v0
+  393| 
+  394|     const-string v1, " \u8ba1\u6b65\u5668\u4e0d\u53ef\u7528 "
+  395| 
+  396|     invoke-virtual {v0, v1}, Lx9/c;->l(Ljava/lang/String;)V
+  397| 
+  398|     .line 3
+  399|     iget-object v0, p0, Lz9/b;->a:Landroid/hardware/SensorManager;
+  400| 
+  401|     const/4 v1, 0x1
+  402| 
+  403|     invoke-virtual {v0, v1}, Landroid/hardware/SensorManager;->getDefaultSensor(I)Landroid/hardware/Sensor;
+  404| 
+  405|     move-result-object v0
+  406| 
+  407|     .line 4
+  408|     iget-object v2, p0, Lz9/b;->a:Landroid/hardware/SensorManager;
+  409| 
+  410|     iget-object v3, p0, Lz9/b;->c:Lz9/a;
+  411| 
+  412|     const/4 v4, 0x2
+  413| 
+  414|     invoke-virtual {v2, v3, v0, v4}, Landroid/hardware/SensorManager;->registerListener(Landroid/hardware/SensorEventListener;Landroid/hardware/Sensor;I)Z
+  415| 
+  416|     move-result v0
+  417| 
+  418|     .line 5
+  419|     iput v1, p0, Lz9/b;->b:I
+  420| 
+  421|     if-nez v0, :cond_2a
+  422| 
+  423|     .line 6
+  424|     invoke-static {}, Lx9/c;->d()Lx9/c;
+  425| 
+  426|     move-result-object v0
+  427| 
+  428|     const-string v1, " \u52a0\u901f\u5ea6\u4f20\u611f\u5668\u4e0d\u53ef\u7528 "
+  429| 
+  430|     invoke-virtual {v0, v1}, Lx9/c;->l(Ljava/lang/String;)V
+  431| 
+  432|     goto :goto_33
+  433| 
+  434|     .line 7
+  435|     :cond_2a
+  436|     invoke-static {}, Lx9/c;->d()Lx9/c;
+  437| 
+  438|     move-result-object v0
+  439| 
+  440|     const-string v1, " \u4f7f\u7528\u52a0\u901f\u5ea6\u4f20\u611f\u5668 "
+  441| 
+  442|     invoke-virtual {v0, v1}, Lx9/c;->l(Ljava/lang/String;)V
+  443| 
+  444|     :goto_33
+  445|     return-void
+  446| .end method
+  447| 
+  448| .method public l()V
+  449|     .registers 4
+  450| 
+  451|     .line 1
+  452|     iget-object v0, p0, Lz9/b;->a:Landroid/hardware/SensorManager;
+  453| 
+  454|     if-eqz v0, :cond_22
+  455| 
+  456|     iget-object v0, p0, Lz9/b;->c:Lz9/a;
+  457| 
+  458|     if-eqz v0, :cond_22
+  459| 
+  460|     iget-object v0, p0, Lz9/b;->e:Landroid/hardware/Sensor;
+  461| 
+  462|     if-eqz v0, :cond_22
+  463| 
+  464|     iget v0, p0, Lz9/b;->b:I
+  465| 
+  466|     const/4 v1, 0x1
+  467| 
+  468|     if-ne v0, v1, :cond_22
+  469| 
+  470|     const-string v0, "unregisterGyroscopeSensor"
+  471| 
+  472|     .line 2
+  473|     invoke-static {v0}, Lcom/lptiyu/tanke/utils/w0;->g(Ljava/lang/String;)V
+  474| 
+  475|     .line 3
+  476|     invoke-virtual {p0}, Lz9/b;->d()V
+  477| 
+  478|     .line 4
+  479|     iget-object v0, p0, Lz9/b;->a:Landroid/hardware/SensorManager;
+  480| 
+  481|     iget-object v1, p0, Lz9/b;->c:Lz9/a;
+  482| 
+  483|     iget-object v2, p0, Lz9/b;->e:Landroid/hardware/Sensor;
+  484| 
+  485|     invoke-virtual {v0, v1, v2}, Landroid/hardware/SensorManager;->unregisterListener(Landroid/hardware/SensorEventListener;Landroid/hardware/Sensor;)V
+  486| 
+  487|     :cond_22
+  488|     return-void
+  489| .end method
+  490| 
+  491| .method public final m(I)V
+  492|     .registers 3
+  493| 
+  494|     .line 1
+  495|     iget-object v0, p0, Lz9/b;->f:Lz9/b$a;
+  496| 
+  497|     if-eqz v0, :cond_7
+  498| 
+  499|     .line 2
+  500|     invoke-interface {v0, p1}, Lz9/b$a;->d(I)V
+  501| 
+  502|     :cond_7
+  503|     return-void
+  504| .end method
+  505| 
+  506| .method public final n()V
+  507|     .registers 3
+  508| 
+  509|     .line 1
+  510|     iget-object v0, p0, Lz9/b;->f:Lz9/b$a;
+  511| 
+  512|     if-eqz v0, :cond_9
+  513| 
+  514|     .line 2
+  515|     iget v1, p0, Lz9/b;->b:I
+  516| 
+  517|     invoke-interface {v0, v1}, Lz9/b$a;->b(I)V
+  518| 
+  519|     :cond_9
+  520|     return-void
+  521| .end method
+    --- (line 521)
+
+====================================================================================================
+2.3 z9/a$a.smali（传感器状态回调接口）
+来源: /tmp/realdx/z9/a$a.smali（全文 25 行）
+====================================================================================================
+    1| .class public interface abstract Lz9/a$a;
+    2| .super Ljava/lang/Object;
+    3| .source "SourceFile"
+    4| 
+    5| 
+    6| # annotations
+    7| .annotation system Ldalvik/annotation/EnclosingClass;
+    8|     value = Lz9/a;
+    9| .end annotation
+   10| 
+   11| .annotation system Ldalvik/annotation/InnerClass;
+   12|     accessFlags = 0x609
+   13|     name = "a"
+   14| .end annotation
+   15| 
+   16| 
+   17| # virtual methods
+   18| .method public abstract a()V
+   19| .end method
+   20| 
+   21| .method public abstract b()V
+   22| .end method
+   23| 
+   24| .method public abstract c(I)V
+   25| .end method
+    --- (line 25)
+
+====================================================================================================
+2.4 z9/b$a.smali（传感器管理层回调接口）
+来源: /tmp/realdx/z9/b$a.smali（全文 25 行）
+====================================================================================================
+    1| .class public interface abstract Lz9/b$a;
+    2| .super Ljava/lang/Object;
+    3| .source "SourceFile"
+    4| 
+    5| 
+    6| # annotations
+    7| .annotation system Ldalvik/annotation/EnclosingClass;
+    8|     value = Lz9/b;
+    9| .end annotation
+   10| 
+   11| .annotation system Ldalvik/annotation/InnerClass;
+   12|     accessFlags = 0x609
+   13|     name = "a"
+   14| .end annotation
+   15| 
+   16| 
+   17| # virtual methods
+   18| .method public abstract a()V
+   19| .end method
+   20| 
+   21| .method public abstract b(I)V
+   22| .end method
+   23| 
+   24| .method public abstract d(I)V
+   25| .end method
+    --- (line 25)
+
+====================================================================================================
+2.5 RunHelper.smali（计数 / 落库 / 回调）
+来源: /tmp/realdx/com/lptiyu/tanke/activities/school_run/RunHelper.smali
+====================================================================================================
+ 2764| .method public final K1()V
+ 2765|     .registers 2
+ 2766| 
+ 2767|     .line 1
+ 2768|     iget-object v0, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->c:Lz9/b;
+ 2769| 
+ 2770|     if-nez v0, :cond_b
+ 2771| 
+ 2772|     .line 2
+ 2773|     new-instance v0, Lz9/b;
+ 2774| 
+ 2775|     invoke-direct {v0, p0}, Lz9/b;-><init>(Lr9/r;)V
+ 2776| 
+ 2777|     iput-object v0, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->c:Lz9/b;
+ 2778| 
+ 2779|     .line 3
+ 2780|     :cond_b
+ 2781|     iget-object v0, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->c:Lz9/b;
+ 2782| 
+ 2783|     invoke-virtual {v0, p0}, Lz9/b;->h(Lz9/b$a;)V
+ 2784| 
+ 2785|     return-void
+ 2786| .end method
+    --- (line 2786)
+ 2091| .method public final D0()V
+ 2092|     .registers 3
+ 2093| 
+ 2094|     .line 1
+ 2095|     iget-object v0, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->l1:Lcom/lptiyu/tanke/entity/response/StepInfo;
+ 2096| 
+ 2097|     if-nez v0, :cond_17
+ 2098| 
+ 2099|     .line 2
+ 2100|     new-instance v0, Lcom/lptiyu/tanke/entity/response/StepInfo;
+ 2101| 
+ 2102|     invoke-direct {v0}, Lcom/lptiyu/tanke/entity/response/StepInfo;-><init>()V
+ 2103| 
+ 2104|     iput-object v0, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->l1:Lcom/lptiyu/tanke/entity/response/StepInfo;
+ 2105| 
+ 2106|     const/16 v1, 0x3c
+ 2107| 
+ 2108|     .line 3
+ 2109|     iput v1, v0, Lcom/lptiyu/tanke/entity/response/StepInfo;->interval:I
+ 2110| 
+ 2111|     .line 4
+ 2112|     new-instance v1, Ljava/util/concurrent/CopyOnWriteArrayList;
+ 2113| 
+ 2114|     invoke-direct {v1}, Ljava/util/concurrent/CopyOnWriteArrayList;-><init>()V
+ 2115| 
+ 2116|     iput-object v1, v0, Lcom/lptiyu/tanke/entity/response/StepInfo;->list:Ljava/util/concurrent/CopyOnWriteArrayList;
+ 2117| 
+ 2118|     goto :goto_22
+ 2119| 
+ 2120|     .line 5
+ 2121|     :cond_17
+ 2122|     iget-object v1, v0, Lcom/lptiyu/tanke/entity/response/StepInfo;->list:Ljava/util/concurrent/CopyOnWriteArrayList;
+ 2123| 
+ 2124|     if-nez v1, :cond_22
+ 2125| 
+ 2126|     .line 6
+ 2127|     new-instance v1, Ljava/util/concurrent/CopyOnWriteArrayList;
+ 2128| 
+ 2129|     invoke-direct {v1}, Ljava/util/concurrent/CopyOnWriteArrayList;-><init>()V
+ 2130| 
+ 2131|     iput-object v1, v0, Lcom/lptiyu/tanke/entity/response/StepInfo;->list:Ljava/util/concurrent/CopyOnWriteArrayList;
+ 2132| 
+ 2133|     :cond_22
+ 2134|     :goto_22
+ 2135|     return-void
+    --- (line 2135)
+ 5840| .method public a()V
+ 5841|     .registers 4
+ 5842| 
+ 5843|     .line 1
+ 5844|     invoke-virtual {p0}, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->M0()Z
+ 5845| 
+ 5846|     move-result v0
+ 5847| 
+ 5848|     if-eqz v0, :cond_26
+ 5849| 
+ 5850|     .line 2
+ 5851|     iget v0, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->m:I
+ 5852| 
+ 5853|     add-int/lit8 v0, v0, 0x1
+ 5854| 
+ 5855|     iput v0, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->m:I
+ 5856| 
+ 5857|     .line 3
+ 5858|     invoke-static {}, Lx9/c;->d()Lx9/c;
+ 5859| 
+ 5860|     move-result-object v0
+ 5861| 
+ 5862|     new-instance v1, Ljava/lang/StringBuilder;
+ 5863| 
+ 5864|     invoke-direct {v1}, Ljava/lang/StringBuilder;-><init>()V
+ 5865| 
+ 5866|     const-string v2, "\u6447\u6643\u6b21\u6570\uff1a"
+ 5867| 
+ 5868|     invoke-virtual {v1, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+ 5869| 
+ 5870|     iget v2, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->m:I
+ 5871| 
+ 5872|     invoke-virtual {v1, v2}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+ 5873| 
+ 5874|     invoke-virtual {v1}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+ 5875| 
+ 5876|     move-result-object v1
+ 5877| 
+ 5878|     invoke-virtual {v0, v1}, Lx9/c;->l(Ljava/lang/String;)V
+ 5879| 
+ 5880|     :cond_26
+ 5881|     return-void
+ 5882| .end method
+ 5883| 
+    --- (line 5883)
+ 5926| .method public b(I)V
+ 5927|     .registers 2
+ 5928| 
+ 5929|     const-string p1, " stepCount "
+ 5930| 
+ 5931|     .line 1
+ 5932|     invoke-static {p1}, Lcom/lptiyu/tanke/utils/w0;->g(Ljava/lang/String;)V
+ 5933| 
+ 5934|     .line 2
+ 5935|     invoke-virtual {p0}, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->M0()Z
+ 5936| 
+ 5937|     move-result p1
+ 5938| 
+ 5939|     if-eqz p1, :cond_1b
+ 5940| 
+ 5941|     .line 3
+ 5942|     iget p1, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->l:I
+ 5943| 
+ 5944|     add-int/lit8 p1, p1, 0x1
+ 5945| 
+ 5946|     iput p1, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->l:I
+ 5947| 
+ 5948|     .line 4
+ 5949|     iget-object p1, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->y1:Lcom/amap/api/maps/model/LatLng;
+ 5950| 
+ 5951|     if-eqz p1, :cond_1b
+ 5952| 
+ 5953|     .line 5
+ 5954|     iget p1, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->w1:I
+ 5955| 
+ 5956|     add-int/lit8 p1, p1, 0x1
+ 5957| 
+ 5958|     iput p1, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->w1:I
+ 5959| 
+ 5960|     :cond_1b
+ 5961|     return-void
+ 5962| .end method
+ 5963| 
+    --- (line 5963)
+ 5964| .method public final b0()V
+ 5965|     .registers 15
+ 5966| 
+ 5967|     .line 1
+ 5968|     invoke-virtual {p0}, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->K0()Z
+ 5969| 
+ 5970|     move-result v0
+ 5971| 
+ 5972|     const/4 v1, 0x0
+ 5973| 
+ 5974|     if-nez v0, :cond_f
+ 5975| 
+ 5976|     .line 2
+ 5977|     iput-boolean v1, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->O1:Z
+ 5978| 
+ 5979|     const-string v0, "\u4e0d\u91c7\u96c6"
+ 5980| 
+ 5981|     .line 3
+ 5982|     invoke-static {v0}, Lcom/lptiyu/tanke/utils/w0;->g(Ljava/lang/String;)V
+ 5983| 
+ 5984|     return-void
+ 5985| 
+ 5986|     .line 4
+ 5987|     :cond_f
+ 5988|     iget-object v0, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->M:Lcom/amap/api/maps/model/LatLng;
+ 5989| 
+ 5990|     if-eqz v0, :cond_8a
+ 5991| 
+ 5992|     iget-wide v2, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->h:J
+ 5993| 
+ 5994|     const-wide/16 v4, 0x0
+ 5995| 
+ 5996|     cmp-long v0, v2, v4
+ 5997| 
+ 5998|     if-gtz v0, :cond_1c
+ 5999| 
+ 6000|     goto :goto_8a
+ 6001| 
+ 6002|     .line 5
+ 6003|     :cond_1c
+ 6004|     iget-object v0, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->Q1:Ljava/util/List;
+ 6005| 
+ 6006|     if-nez v0, :cond_27
+ 6007| 
+ 6008|     .line 6
+ 6009|     new-instance v0, Ljava/util/ArrayList;
+ 6010| 
+ 6011|     invoke-direct {v0}, Ljava/util/ArrayList;-><init>()V
+ 6012| 
+ 6013|     iput-object v0, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->Q1:Ljava/util/List;
+ 6014| 
+ 6015|     .line 7
+ 6016|     :cond_27
+ 6017|     iget-object v0, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->Q1:Ljava/util/List;
+ 6018| 
+ 6019|     invoke-interface {v0}, Ljava/util/List;->size()I
+ 6020| 
+ 6021|     move-result v0
+ 6022| 
+ 6023|     const/16 v1, 0xa0
+ 6024| 
+ 6025|     const/4 v2, 0x1
+ 6026| 
+ 6027|     if-ge v0, v1, :cond_86
+ 6028| 
+ 6029|     .line 8
+ 6030|     new-instance v0, Lcom/lptiyu/tanke/entity/greendao/SensorInfo;
+ 6031| 
+ 6032|     invoke-static {}, Ljava/lang/System;->currentTimeMillis()J
+ 6033| 
+ 6034|     move-result-wide v4
+ 6035| 
+ 6036|     iget-object v1, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->M:Lcom/amap/api/maps/model/LatLng;
+ 6037| 
+ 6038|     iget-wide v6, v1, Lcom/amap/api/maps/model/LatLng;->latitude:D
+ 6039| 
+ 6040|     double-to-float v6, v6
+ 6041| 
+ 6042|     iget-wide v7, v1, Lcom/amap/api/maps/model/LatLng;->longitude:D
+ 6043| 
+ 6044|     double-to-float v7, v7
+ 6045| 
+ 6046|     iget v8, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->V1:F
+ 6047| 
+ 6048|     iget v9, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->W1:F
+ 6049| 
+ 6050|     iget v10, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->X1:F
+ 6051| 
+ 6052|     iget v11, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->R1:F
+ 6053| 
+ 6054|     iget v12, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->S1:F
+ 6055| 
+ 6056|     iget v13, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->T1:F
+ 6057| 
+ 6058|     move-object v3, v0
+ 6059| 
+ 6060|     invoke-direct/range {v3 .. v13}, Lcom/lptiyu/tanke/entity/greendao/SensorInfo;-><init>(JFFFFFFFF)V
+ 6061| 
+ 6062|     .line 9
+ 6063|     iget-object v1, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->Q1:Ljava/util/List;
+ 6064| 
+ 6065|     invoke-interface {v1, v0}, Ljava/util/List;->add(Ljava/lang/Object;)Z
+ 6066| 
+ 6067|     const/4 v0, 0x0
+ 6068| 
+ 6069|     .line 10
+ 6070|     iput v0, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->T1:F
+    --- (line 6070)
+ 6156| .method public c(FFFJ)V
+ 6157|     .registers 6
+ 6158| 
+ 6159|     .line 1
+ 6160|     iput-wide p4, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->U1:J
+ 6161| 
+ 6162|     .line 2
+ 6163|     invoke-virtual {p0, p1, p2, p3}, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->y0(FFF)V
+ 6164| 
+ 6165|     return-void
+ 6166| .end method
+ 6167| 
+    --- (line 6167)
+ 6272| .method public d(I)V
+ 6273|     .registers 2
+ 6274| 
+ 6275|     .line 1
+ 6276|     iput p1, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->o1:I
+ 6277| 
+ 6278|     return-void
+ 6279| .end method
+    --- (line 6279)
+ 6300|     iget-object v0, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->U:Lcom/lptiyu/tanke/entity/greendao/LocalDirectionRunRecord;
+ 6301| 
+ 6302|     iget v1, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->g:F
+ 6303| 
+ 6304|     iput v1, v0, Lcom/lptiyu/tanke/entity/greendao/LocalDirectionRunRecord;->distance:F
+ 6305| 
+ 6306|     .line 4
+ 6307|     iget-object v1, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->Y:Ljava/lang/String;
+ 6308| 
+ 6309|     iput-object v1, v0, Lcom/lptiyu/tanke/entity/greendao/LocalDirectionRunRecord;->fileName:Ljava/lang/String;
+ 6310| 
+ 6311|     .line 5
+ 6312|     iget-object v1, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->d2:Ljava/lang/String;
+ 6313| 
+ 6314|     iput-object v1, v0, Lcom/lptiyu/tanke/entity/greendao/LocalDirectionRunRecord;->sensor_path:Ljava/lang/String;
+ 6315| 
+ 6316|     .line 6
+ 6317|     iget-wide v1, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->V:J
+ 6318| 
+ 6319|     iput-wide v1, v0, Lcom/lptiyu/tanke/entity/greendao/LocalDirectionRunRecord;->runZoneId:J
+ 6320| 
+ 6321|     .line 7
+ 6322|     iget-wide v1, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->W:J
+ 6323| 
+ 6324|     iput-wide v1, v0, Lcom/lptiyu/tanke/entity/greendao/LocalDirectionRunRecord;->schoolId:J
+ 6325| 
+ 6326|     .line 8
+ 6327|     iget-wide v1, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->L:J
+ 6328| 
+ 6329|     const-wide/16 v3, 0x3e8
+ 6330| 
+ 6331|     div-long/2addr v1, v3
+ 6332| 
+ 6333|     iput-wide v1, v0, Lcom/lptiyu/tanke/entity/greendao/LocalDirectionRunRecord;->startTime:J
+ 6334| 
+ 6335|     if-eqz p1, :cond_31
+ 6336| 
+ 6337|     .line 9
+ 6338|     invoke-static {}, Ljava/lang/System;->currentTimeMillis()J
+ 6339| 
+ 6340|     move-result-wide v1
+ 6341| 
+ 6342|     div-long/2addr v1, v3
+ 6343| 
+ 6344|     iput-wide v1, v0, Lcom/lptiyu/tanke/entity/greendao/LocalDirectionRunRecord;->endTime:J
+ 6345| 
+ 6346|     .line 10
+ 6347|     :cond_31
+ 6348|     iget-object p1, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->U:Lcom/lptiyu/tanke/entity/greendao/LocalDirectionRunRecord;
+ 6349| 
+ 6350|     iget-wide v0, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->h:J
+ 6351| 
+ 6352|     iput-wide v0, p1, Lcom/lptiyu/tanke/entity/greendao/LocalDirectionRunRecord;->usedTime:J
+ 6353| 
+ 6354|     .line 11
+ 6355|     iget-wide v0, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->r:J
+ 6356| 
+ 6357|     iput-wide v0, p1, Lcom/lptiyu/tanke/entity/greendao/LocalDirectionRunRecord;->uid:J
+ 6358| 
+ 6359|     .line 12
+ 6360|     iget-wide v0, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->X:J
+ 6361| 
+ 6362|     iput-wide v0, p1, Lcom/lptiyu/tanke/entity/greendao/LocalDirectionRunRecord;->termId:J
+ 6363| 
+ 6364|     const/4 v0, 0x0
+ 6365| 
+ 6366|     .line 13
+ 6367|     iput v0, p1, Lcom/lptiyu/tanke/entity/greendao/LocalDirectionRunRecord;->isUpload:I
+ 6368| 
+ 6369|     .line 14
+ 6370|     iget-object v0, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->Z:Ljava/lang/String;
+ 6371| 
+ 6372|     iput-object v0, p1, Lcom/lptiyu/tanke/entity/greendao/LocalDirectionRunRecord;->runZoneName:Ljava/lang/String;
+ 6373| 
+ 6374|     .line 15
+ 6375|     iget v0, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->l:I
+ 6376| 
+ 6377|     iput v0, p1, Lcom/lptiyu/tanke/entity/greendao/LocalDirectionRunRecord;->step_num:I
+ 6378| 
+ 6379|     .line 16
+ 6380|     iget v0, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->m:I
+ 6381| 
+ 6382|     iput v0, p1, Lcom/lptiyu/tanke/entity/greendao/LocalDirectionRunRecord;->shake_num:I
+ 6383| 
+ 6384|     .line 17
+ 6385|     iget v0, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->a0:I
+ 6386| 
+ 6387|     iput v0, p1, Lcom/lptiyu/tanke/entity/greendao/LocalDirectionRunRecord;->type:I
+ 6388| 
+ 6389|     .line 18
+ 6390|     invoke-static {}, Lcom/lptiyu/tanke/utils/m0;->a()Lcom/google/gson/Gson;
+ 6391| 
+ 6392|     move-result-object v0
+ 6393| 
+ 6394|     iget-object v1, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->l1:Lcom/lptiyu/tanke/entity/response/StepInfo;
+ 6395| 
+ 6396|     invoke-virtual {v0, v1}, Lcom/google/gson/Gson;->toJson(Ljava/lang/Object;)Ljava/lang/String;
+ 6397| 
+ 6398|     move-result-object v0
+ 6399| 
+ 6400|     iput-object v0, p1, Lcom/lptiyu/tanke/entity/greendao/LocalDirectionRunRecord;->perStep:Ljava/lang/String;
+ 6401| 
+ 6402|     .line 19
+ 6403|     iget-object p1, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->U:Lcom/lptiyu/tanke/entity/greendao/LocalDirectionRunRecord;
+ 6404| 
+ 6405|     iget-object v0, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->n:Ljava/lang/String;
+ 6406| 
+ 6407|     iput-object v0, p1, Lcom/lptiyu/tanke/entity/greendao/LocalDirectionRunRecord;->path:Ljava/lang/String;
+ 6408| 
+ 6409|     .line 20
+ 6410|     iget-object v0, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->m1:Ljava/lang/String;
+ 6411| 
+ 6412|     iput-object v0, p1, Lcom/lptiyu/tanke/entity/greendao/LocalDirectionRunRecord;->record_str:Ljava/lang/String;
+ 6413| 
+ 6414|     .line 21
+ 6415|     iget v0, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->n1:I
+ 6416| 
+ 6417|     iput v0, p1, Lcom/lptiyu/tanke/entity/greendao/LocalDirectionRunRecord;->face_auth_status:I
+ 6418| 
+ 6419|     .line 22
+ 6420|     iget-wide v0, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->z1:D
+    --- (line 6420)
+ 6574| .method public e(FFFJ)V
+ 6575|     .registers 6
+ 6576| 
+ 6577|     .line 1
+ 6578|     iput-wide p4, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->Y1:J
+ 6579| 
+ 6580|     .line 2
+ 6581|     invoke-virtual {p0, p1, p2, p3}, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->x0(FFF)V
+ 6582| 
+ 6583|     return-void
+    --- (line 6583)
+ 3863| .method public T(Lcom/lptiyu/tanke/entity/CheatMonitoringRule;Z)V
+ 3864|     .registers 9
+ 3865| 
+ 3866|     .line 1
+ 3867|     iget-object v0, p1, Lcom/lptiyu/tanke/entity/CheatMonitoringRule;->inteval_value:Ljava/lang/String;
+ 3868| 
+ 3869|     if-nez v0, :cond_1d
+ 3870| 
+ 3871|     .line 2
+ 3872|     new-instance v0, Ljava/lang/StringBuilder;
+ 3873| 
+ 3874|     invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+ 3875| 
+ 3876|     const-string v1, ""
+ 3877| 
+ 3878|     invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+ 3879| 
+ 3880|     iget v1, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->l:I
+ 3881| 
+ 3882|     iget v2, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->s1:I
+ 3883| 
+ 3884|     sub-int/2addr v1, v2
+ 3885| 
+ 3886|     invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+ 3887| 
+ 3888|     invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+ 3889| 
+ 3890|     move-result-object v0
+ 3891| 
+ 3892|     iput-object v0, p1, Lcom/lptiyu/tanke/entity/CheatMonitoringRule;->inteval_value:Ljava/lang/String;
+ 3893| 
+ 3894|     goto :goto_3a
+ 3895| 
+ 3896|     .line 3
+ 3897|     :cond_1d
+ 3898|     new-instance v0, Ljava/lang/StringBuilder;
+ 3899| 
+ 3900|     invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+ 3901| 
+ 3902|     iget-object v1, p1, Lcom/lptiyu/tanke/entity/CheatMonitoringRule;->inteval_value:Ljava/lang/String;
+ 3903| 
+ 3904|     invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+ 3905| 
+ 3906|     const-string v1, ","
+ 3907| 
+ 3908|     invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+ 3909| 
+ 3910|     iget v1, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->l:I
+ 3911| 
+ 3912|     iget v2, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->s1:I
+ 3913| 
+ 3914|     sub-int/2addr v1, v2
+ 3915| 
+ 3916|     invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+ 3917| 
+ 3918|     invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+ 3919| 
+ 3920|     move-result-object v0
+ 3921| 
+ 3922|     iput-object v0, p1, Lcom/lptiyu/tanke/entity/CheatMonitoringRule;->inteval_value:Ljava/lang/String;
+ 3923| 
+ 3924|     .line 4
+ 3925|     :goto_3a
+ 3926|     iget v0, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->g:F
+ 3927| 
+ 3928|     float-to-double v0, v0
+ 3929| 
+ 3930|     iget-object v2, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->M0:Lcom/lptiyu/tanke/entity/RunHelpData;
+ 3931| 
+ 3932|     iget v2, v2, Lcom/lptiyu/tanke/entity/RunHelpData;->min_distance:F
+ 3933| 
+ 3934|     float-to-double v2, v2
+ 3935| 
+ 3936|     const-wide/high16 v4, 0x3fe8000000000000L    # 0.75
+ 3937| 
+ 3938|     mul-double/2addr v2, v4
+ 3939| 
+ 3940|     cmpg-double v0, v0, v2
+ 3941| 
+ 3942|     const-string v1, "cheatMonitoringPlan4:"
+ 3943| 
+ 3944|     if-gez v0, :cond_102
+ 3945| 
+ 3946|     if-nez p2, :cond_e3
+ 3947| 
+ 3948|     .line 5
+ 3949|     iget p2, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->l:I
+ 3950| 
+ 3951|     const/4 v0, 0x0
+ 3952| 
+ 3953|     const/4 v2, 0x4
+ 3954| 
+ 3955|     if-lez p2, :cond_b5
+ 3956| 
+ 3957|     iget v3, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->s1:I
+ 3958| 
+ 3959|     sub-int/2addr p2, v3
+ 3960| 
+ 3961|     iget v3, p1, Lcom/lptiyu/tanke/entity/CheatMonitoringRule;->step_num:I
+ 3962| 
+ 3963|     if-gt p2, v3, :cond_b5
+ 3964| 
+ 3965|     .line 6
+ 3966|     iget p2, p1, Lcom/lptiyu/tanke/entity/CheatMonitoringRule;->index_num:I
+ 3967| 
+ 3968|     const/4 v3, 0x1
+ 3969| 
+ 3970|     add-int/2addr p2, v3
+ 3971| 
+ 3972|     iput p2, p1, Lcom/lptiyu/tanke/entity/CheatMonitoringRule;->index_num:I
+ 3973| 
+ 3974|     .line 7
+ 3975|     iget-object p2, p1, Lcom/lptiyu/tanke/entity/CheatMonitoringRule;->inteval_result:Ljava/lang/String;
+    --- (line 3975)
+ 4740| .method public V(Lcom/lptiyu/tanke/entity/CheatMonitoringRule;Z)V
+ 4741|     .registers 9
+ 4742| 
+ 4743|     .line 1
+ 4744|     iget-object v0, p1, Lcom/lptiyu/tanke/entity/CheatMonitoringRule;->inteval_value:Ljava/lang/String;
+ 4745| 
+ 4746|     if-nez v0, :cond_1d
+ 4747| 
+ 4748|     .line 2
+ 4749|     new-instance v0, Ljava/lang/StringBuilder;
+ 4750| 
+ 4751|     invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+ 4752| 
+ 4753|     const-string v1, ""
+ 4754| 
+ 4755|     invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+ 4756| 
+ 4757|     iget v1, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->w1:I
+ 4758| 
+ 4759|     iget v2, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->u1:I
+ 4760| 
+ 4761|     sub-int/2addr v1, v2
+ 4762| 
+ 4763|     invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+ 4764| 
+ 4765|     invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+ 4766| 
+ 4767|     move-result-object v0
+ 4768| 
+ 4769|     iput-object v0, p1, Lcom/lptiyu/tanke/entity/CheatMonitoringRule;->inteval_value:Ljava/lang/String;
+ 4770| 
+ 4771|     goto :goto_3a
+ 4772| 
+ 4773|     .line 3
+ 4774|     :cond_1d
+ 4775|     new-instance v0, Ljava/lang/StringBuilder;
+ 4776| 
+ 4777|     invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+ 4778| 
+ 4779|     iget-object v1, p1, Lcom/lptiyu/tanke/entity/CheatMonitoringRule;->inteval_value:Ljava/lang/String;
+ 4780| 
+ 4781|     invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+ 4782| 
+ 4783|     const-string v1, ","
+ 4784| 
+ 4785|     invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+ 4786| 
+ 4787|     iget v1, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->w1:I
+ 4788| 
+ 4789|     iget v2, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->u1:I
+ 4790| 
+ 4791|     sub-int/2addr v1, v2
+ 4792| 
+ 4793|     invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+ 4794| 
+ 4795|     invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+ 4796| 
+ 4797|     move-result-object v0
+ 4798| 
+ 4799|     iput-object v0, p1, Lcom/lptiyu/tanke/entity/CheatMonitoringRule;->inteval_value:Ljava/lang/String;
+ 4800| 
+ 4801|     .line 4
+ 4802|     :goto_3a
+ 4803|     iget v0, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->g:F
+ 4804| 
+ 4805|     float-to-double v0, v0
+ 4806| 
+ 4807|     iget-object v2, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->M0:Lcom/lptiyu/tanke/entity/RunHelpData;
+ 4808| 
+ 4809|     iget v2, v2, Lcom/lptiyu/tanke/entity/RunHelpData;->min_distance:F
+ 4810| 
+ 4811|     float-to-double v2, v2
+ 4812| 
+ 4813|     const-wide/high16 v4, 0x3fe8000000000000L    # 0.75
+ 4814| 
+ 4815|     mul-double/2addr v2, v4
+ 4816| 
+ 4817|     cmpg-double v0, v0, v2
+ 4818| 
+ 4819|     const-string v1, "cheatMonitoringPlan6:"
+ 4820| 
+ 4821|     if-gez v0, :cond_102
+ 4822| 
+ 4823|     if-nez p2, :cond_e3
+ 4824| 
+ 4825|     .line 5
+ 4826|     iget p2, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->w1:I
+ 4827| 
+ 4828|     const/4 v0, 0x0
+ 4829| 
+ 4830|     const/4 v2, 0x6
+ 4831| 
+ 4832|     if-lez p2, :cond_b5
+ 4833| 
+ 4834|     iget v3, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->u1:I
+ 4835| 
+ 4836|     sub-int/2addr p2, v3
+ 4837| 
+ 4838|     iget v3, p1, Lcom/lptiyu/tanke/entity/CheatMonitoringRule;->step_num:I
+ 4839| 
+ 4840|     if-gt p2, v3, :cond_b5
+ 4841| 
+ 4842|     .line 6
+ 4843|     iget p2, p1, Lcom/lptiyu/tanke/entity/CheatMonitoringRule;->index_num:I
+ 4844| 
+ 4845|     const/4 v3, 0x1
+ 4846| 
+ 4847|     add-int/2addr p2, v3
+ 4848| 
+ 4849|     iput p2, p1, Lcom/lptiyu/tanke/entity/CheatMonitoringRule;->index_num:I
+ 4850| 
+ 4851|     .line 7
+ 4852|     iget-object p2, p1, Lcom/lptiyu/tanke/entity/CheatMonitoringRule;->inteval_result:Ljava/lang/String;
+ 4853| 
+ 4854|     if-nez p2, :cond_69
+ 4855| 
+ 4856|     const-string p2, "1"
+ 4857| 
+ 4858|     .line 8
+ 4859|     iput-object p2, p1, Lcom/lptiyu/tanke/entity/CheatMonitoringRule;->inteval_result:Ljava/lang/String;
+ 4860| 
+    --- (line 4860)
+
+====================================================================================================
+2.6 RunHelper$e.smali（每 60 秒追加步数、plan 检查）
+来源: /tmp/realdx/com/lptiyu/tanke/activities/school_run/RunHelper$e.smali
+====================================================================================================
+  120|     move-result p1
+  121| 
+  122|     if-lez p1, :cond_e6
+  123| 
+  124|     .line 6
+  125|     iget-object p1, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper$e;->a:Lcom/lptiyu/tanke/activities/school_run/RunHelper;
+  126| 
+  127|     iget-object p1, p1, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->M0:Lcom/lptiyu/tanke/entity/RunHelpData;
+  128| 
+  129|     iget-object p1, p1, Lcom/lptiyu/tanke/entity/RunHelpData;->run_check:Ljava/util/ArrayList;
+  130| 
+  131|     invoke-virtual {p1}, Ljava/util/ArrayList;->iterator()Ljava/util/Iterator;
+  132| 
+  133|     move-result-object p1
+  134| 
+  135|     :cond_55
+  136|     :goto_55
+  137|     invoke-interface {p1}, Ljava/util/Iterator;->hasNext()Z
+  138| 
+  139|     move-result v2
+  140| 
+  141|     if-eqz v2, :cond_e6
+  142| 
+  143|     invoke-interface {p1}, Ljava/util/Iterator;->next()Ljava/lang/Object;
+  144| 
+  145|     move-result-object v2
+  146| 
+  147|     check-cast v2, Lcom/lptiyu/tanke/entity/CheatMonitoringRule;
+  148| 
+  149|     .line 7
+  150|     iget v3, v2, Lcom/lptiyu/tanke/entity/CheatMonitoringRule;->plan:I
+  151| 
+  152|     const/4 v4, 0x1
+  153| 
+  154|     if-ne v3, v4, :cond_55
+  155| 
+  156|     .line 8
+  157|     iget-object v3, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper$e;->a:Lcom/lptiyu/tanke/activities/school_run/RunHelper;
+  158| 
+  159|     iget-object v4, v3, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->R:Ljava/util/List;
+  160| 
+  161|     if-eqz v4, :cond_55
+  162| 
+  163|     .line 9
+  164|     iget v3, v3, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->o1:I
+  165| 
+  166|     invoke-static {v3}, Ljava/lang/Integer;->valueOf(I)Ljava/lang/Integer;
+  167| 
+  168|     move-result-object v3
+  169| 
+  170|     invoke-interface {v4, v3}, Ljava/util/List;->add(Ljava/lang/Object;)Z
+  171| 
+  172|     .line 10
+  173|     invoke-static {}, Lx9/c;->d()Lx9/c;
+  174| 
+  175|     move-result-object v3
+  176| 
+  177|     new-instance v4, Ljava/lang/StringBuilder;
+  178| 
+  179|     invoke-direct {v4}, Ljava/lang/StringBuilder;-><init>()V
+  180| 
+  181|     const-string v5, "runStatus:"
+  182| 
+  183|     invoke-virtual {v4, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+  184| 
+  185|     iget-object v6, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper$e;->a:Lcom/lptiyu/tanke/activities/school_run/RunHelper;
+  186| 
+  187|     iget v6, v6, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->o1:I
+  188| 
+  189|     invoke-virtual {v4, v6}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+  190| 
+  191|     const-string v6, "   usedTime:"
+  192| 
+  193|     invoke-virtual {v4, v6}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+  194| 
+  195|     iget-object v6, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper$e;->a:Lcom/lptiyu/tanke/activities/school_run/RunHelper;
+  196| 
+  197|     iget-wide v6, v6, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->h:J
+  198| 
+  199|     invoke-virtual {v4, v6, v7}, Ljava/lang/StringBuilder;->append(J)Ljava/lang/StringBuilder;
+  200| 
+  201|     const-string v6, "  sensorStatusList: "
+  202| 
+  203|     invoke-virtual {v4, v6}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+  204| 
+  205|     iget-object v6, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper$e;->a:Lcom/lptiyu/tanke/activities/school_run/RunHelper;
+  206| 
+  207|     iget-object v6, v6, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->R:Ljava/util/List;
+  208| 
+  209|     invoke-interface {v6}, Ljava/util/List;->size()I
+  210| 
+  211|     move-result v6
+  212| 
+  213|     invoke-virtual {v4, v6}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+  214| 
+  215|     invoke-virtual {v4}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+  216| 
+  217|     move-result-object v4
+  218| 
+  219|     invoke-virtual {v3, v4}, Lx9/c;->l(Ljava/lang/String;)V
+  220| 
+  221|     .line 11
+  222|     invoke-static {}, Lx9/c;->d()Lx9/c;
+  223| 
+  224|     move-result-object v3
+  225| 
+  226|     new-instance v4, Ljava/lang/StringBuilder;
+  227| 
+  228|     invoke-direct {v4}, Ljava/lang/StringBuilder;-><init>()V
+  229| 
+  230|     invoke-virtual {v4, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+  231| 
+  232|     invoke-virtual {v2}, Lcom/lptiyu/tanke/entity/CheatMonitoringRule;->toString()Ljava/lang/String;
+  233| 
+  234|     move-result-object v5
+  235| 
+  236|     invoke-virtual {v4, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+  237| 
+  238|     invoke-virtual {v4}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+  239| 
+  240|     move-result-object v4
+  241| 
+  242|     invoke-virtual {v3, v4}, Lx9/c;->l(Ljava/lang/String;)V
+  243| 
+  244|     .line 12
+  245|     iget-object v3, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper$e;->a:Lcom/lptiyu/tanke/activities/school_run/RunHelper;
+  246| 
+  247|     iget-object v3, v3, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->R:Ljava/util/List;
+  248| 
+  249|     invoke-interface {v3}, Ljava/util/List;->size()I
+  250| 
+  251|     move-result v3
+  252| 
+  253|     if-lez v3, :cond_55
+  254| 
+  255|     iget-object v3, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper$e;->a:Lcom/lptiyu/tanke/activities/school_run/RunHelper;
+  256| 
+  257|     iget-wide v4, v3, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->h:J
+  258| 
+  259|     cmp-long v6, v4, v0
+  260| 
+  261|     if-lez v6, :cond_55
+  262| 
+  263|     iget v6, v2, Lcom/lptiyu/tanke/entity/CheatMonitoringRule;->inteval_time:I
+  264| 
+  265|     int-to-long v6, v6
+  266| 
+  267|     rem-long/2addr v4, v6
+  268| 
+  269|     cmp-long v4, v4, v0
+  270| 
+  271|     if-nez v4, :cond_55
+  272| 
+  273|     .line 13
+  274|     invoke-virtual {v3, v2, p2}, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->S(Lcom/lptiyu/tanke/entity/CheatMonitoringRule;Z)V
+  275| 
+  276|     goto/16 :goto_55
+  277| 
+  278|     .line 14
+  279|     :cond_e6
+  280|     iget-object p1, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper$e;->a:Lcom/lptiyu/tanke/activities/school_run/RunHelper;
+  281| 
+  282|     iget-object p1, p1, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->Q:Ljava/util/List;
+  283| 
+  284|     if-eqz p1, :cond_117
+  285| 
+  286|     .line 15
+  287|     invoke-interface {p1}, Ljava/util/List;->size()I
+  288| 
+  289|     move-result p1
+  290| 
+  291|     if-ltz p1, :cond_101
+  292| 
+  293|     iget-object p1, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper$e;->a:Lcom/lptiyu/tanke/activities/school_run/RunHelper;
+  294| 
+  295|     iget-wide v2, p1, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->h:J
+  296| 
+  297|     cmp-long p1, v2, v0
+  298| 
+  299|     if-lez p1, :cond_101
+  300| 
+  301|     const-wide/16 v4, 0x14
+  302| 
+  303|     rem-long/2addr v2, v4
+  304| 
+  305|     cmp-long p1, v2, v0
+  306| 
+  307|     if-eqz p1, :cond_10d
+  308| 
+  309|     :cond_101
+  310|     iget-object p1, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper$e;->a:Lcom/lptiyu/tanke/activities/school_run/RunHelper;
+  311| 
+  312|     iget-object p1, p1, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->Q:Ljava/util/List;
+  313| 
+  314|     invoke-interface {p1}, Ljava/util/List;->size()I
+  315| 
+  316|     move-result p1
+  317| 
+  318|     const/16 v2, 0xa
+  319| 
+  320|     if-lt p1, v2, :cond_117
+  321| 
+  322|     .line 16
+  323|     :cond_10d
+  324|     iget-object p1, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper$e;->a:Lcom/lptiyu/tanke/activities/school_run/RunHelper;
+  325| 
+  326|     invoke-virtual {p1}, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->w1()V
+  327| 
+  328|     .line 17
+  329|     iget-object p1, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper$e;->a:Lcom/lptiyu/tanke/activities/school_run/RunHelper;
+  330| 
+  331|     invoke-virtual {p1}, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->x1()V
+  332| 
+  333|     .line 18
+  334|     :cond_117
+  335|     iget-object p1, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper$e;->a:Lcom/lptiyu/tanke/activities/school_run/RunHelper;
+  336| 
+  337|     iget-wide v2, p1, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->h:J
+  338| 
+  339|     cmp-long v4, v2, v0
+  340| 
+  341|     if-lez v4, :cond_155
+  342| 
+  343|     const-wide/16 v4, 0x3c
+  344| 
+  345|     rem-long/2addr v2, v4
+  346| 
+  347|     cmp-long v2, v2, v0
+  348| 
+  349|     if-nez v2, :cond_155
+  350| 
+  351|     .line 19
+  352|     invoke-static {p1}, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->r(Lcom/lptiyu/tanke/activities/school_run/RunHelper;)Lcom/lptiyu/tanke/entity/response/StepInfo;
+  353| 
+  354|     move-result-object p1
+  355| 
+  356|     if-eqz p1, :cond_14e
+  357| 
+  358|     iget-object p1, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper$e;->a:Lcom/lptiyu/tanke/activities/school_run/RunHelper;
+  359| 
+  360|     invoke-static {p1}, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->r(Lcom/lptiyu/tanke/activities/school_run/RunHelper;)Lcom/lptiyu/tanke/entity/response/StepInfo;
+  361| 
+  362|     move-result-object p1
+  363| 
+  364|     iget-object p1, p1, Lcom/lptiyu/tanke/entity/response/StepInfo;->list:Ljava/util/concurrent/CopyOnWriteArrayList;
+  365| 
+  366|     if-eqz p1, :cond_14e
+  367| 
+  368|     .line 20
+  369|     iget-object p1, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper$e;->a:Lcom/lptiyu/tanke/activities/school_run/RunHelper;
+  370| 
+  371|     invoke-static {p1}, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->r(Lcom/lptiyu/tanke/activities/school_run/RunHelper;)Lcom/lptiyu/tanke/entity/response/StepInfo;
+  372| 
+  373|     move-result-object p1
+  374| 
+  375|     iget-object p1, p1, Lcom/lptiyu/tanke/entity/response/StepInfo;->list:Ljava/util/concurrent/CopyOnWriteArrayList;
+  376| 
+  377|     iget-object v2, p0, Lcom/lptiyu/tanke/activities/school_run/RunHelper$e;->a:Lcom/lptiyu/tanke/activities/school_run/RunHelper;
+  378| 
+  379|     iget v3, v2, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->l:I
+  380| 
+  381|     invoke-static {v2}, Lcom/lptiyu/tanke/activities/school_run/RunHelper;->s(Lcom/lptiyu/tanke/activities/school_run/RunHelper;)I
+  382| 
+  383|     move-result v2
+  384| 
+  385|     sub-int/2addr v3, v2
+  386| 
+  387|     invoke-static {v3}, Ljava/lang/Integer;->valueOf(I)Ljava/lang/Integer;
+  388| 
+  389|     move-result-object v2
+  390| 
+  391|     invoke-virtual {p1, v2}, Ljava/util/concurrent/CopyOnWriteArrayList;->add(Ljava/lang/Object;)Z
+  392| 
+    --- (line 392)
+
+====================================================================================================
+2.7 school_run_record_detail/d.smali（stopRun 组装 step_num / step_info）
+来源: /tmp/realdx/com/lptiyu/tanke/activities/school_run_record_detail/d.smali
+====================================================================================================
+ 1288| 
+ 1289|     .line 92
+ 1290|     new-instance v5, Ljava/lang/StringBuilder;
+ 1291| 
+ 1292|     invoke-direct {v5}, Ljava/lang/StringBuilder;-><init>()V
+ 1293| 
+ 1294|     iget v6, v2, Lcom/lptiyu/tanke/entity/greendao/LocalDirectionRunRecord;->step_num:I
+ 1295| 
+ 1296|     invoke-virtual {v5, v6}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+ 1297| 
+ 1298|     invoke-virtual {v5, v13}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+ 1299| 
+ 1300|     invoke-virtual {v5}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+ 1301| 
+ 1302|     move-result-object v5
+ 1303| 
+ 1304|     const-string v6, "step_num"
+ 1305| 
+ 1306|     invoke-virtual {v9, v6, v5}, Lorg/xutils/http/BaseParams;->addBodyParameter(Ljava/lang/String;Ljava/lang/Object;)V
+ 1307| 
+ 1308|     .line 93
+ 1309|     invoke-static {}, Lx9/c;->d()Lx9/c;
+ 1310| 
+ 1311|     move-result-object v5
+ 1312| 
+    --- (line 1312)
+ 1556|     invoke-virtual {v0, v1}, Lx9/c;->l(Ljava/lang/String;)V
+ 1557| 
+ 1558|     .line 117
+ 1559|     iget-object v0, v2, Lcom/lptiyu/tanke/entity/greendao/LocalDirectionRunRecord;->perStep:Ljava/lang/String;
+ 1560| 
+ 1561|     invoke-static {v0}, Landroid/text/TextUtils;->isEmpty(Ljava/lang/CharSequence;)Z
+ 1562| 
+ 1563|     move-result v0
+ 1564| 
+ 1565|     const-string v1, "step_info"
+ 1566| 
+ 1567|     if-eqz v0, :cond_5f9
+ 1568| 
+ 1569|     .line 118
+ 1570|     new-instance v0, Lcom/lptiyu/tanke/entity/response/StepInfo;
+ 1571| 
+ 1572|     invoke-direct {v0}, Lcom/lptiyu/tanke/entity/response/StepInfo;-><init>()V
+ 1573| 
+ 1574|     const/16 v5, 0x3c
+ 1575| 
+ 1576|     .line 119
+ 1577|     iput v5, v0, Lcom/lptiyu/tanke/entity/response/StepInfo;->interval:I
+ 1578| 
+ 1579|     .line 120
+ 1580|     new-instance v5, Ljava/util/concurrent/CopyOnWriteArrayList;
+ 1581| 
+ 1582|     invoke-direct {v5}, Ljava/util/concurrent/CopyOnWriteArrayList;-><init>()V
+ 1583| 
+ 1584|     iput-object v5, v0, Lcom/lptiyu/tanke/entity/response/StepInfo;->list:Ljava/util/concurrent/CopyOnWriteArrayList;
+ 1585| 
+ 1586|     .line 121
+ 1587|     invoke-static {}, Lcom/lptiyu/tanke/utils/m0;->a()Lcom/google/gson/Gson;
+ 1588| 
+ 1589|     move-result-object v5
+ 1590| 
+ 1591|     invoke-virtual {v5, v0}, Lcom/google/gson/Gson;->toJson(Ljava/lang/Object;)Ljava/lang/String;
+ 1592| 
+ 1593|     move-result-object v0
+ 1594| 
+ 1595|     invoke-virtual {v9, v1, v0}, Lorg/xutils/http/BaseParams;->addBodyParameter(Ljava/lang/String;Ljava/lang/Object;)V
+ 1596| 
+ 1597|     goto :goto_5fe
+ 1598| 
+ 1599|     .line 122
+ 1600|     :cond_5f9
+ 1601|     iget-object v0, v2, Lcom/lptiyu/tanke/entity/greendao/LocalDirectionRunRecord;->perStep:Ljava/lang/String;
+ 1602| 
+    --- (line 1602)
+
+====================================================================================================
+2.8 实体字段：CheatMonitoringRule / StepInfo / SensorInfo / LocalDirectionRunRecord 相关行
+来源: /tmp/realdx/com/lptiyu/tanke/entity/CheatMonitoringRule.smali
+====================================================================================================
+   20| 
+   21| # instance fields
+   22| .field public check_num:I
+   23| 
+   24| .field public index_num:I
+   25| 
+   26| .field public inteval_distance:I
+   27| 
+   28| .field public inteval_result:Ljava/lang/String;
+   29| 
+   30| .field public inteval_time:I
+   31| 
+   32| .field public inteval_value:Ljava/lang/String;
+   33| 
+   34| .field public is_cheat:I
+   35| 
+   36| .field public is_stop:I
+   37| 
+   38| .field public is_stop_result:I
+   39| 
+   40| .field public plan:I
+   41| 
+   42| .field public step_num:I
+   43| 
+   44| .field public used_time:I
+   45| 
+   46| 
+   47| # direct methods
+   48| .method public static constructor <clinit>()V
+   49|     .registers 1
+   50| 
+   51|     .line 1
+   52|     new-instance v0, Lcom/lptiyu/tanke/entity/CheatMonitoringRule$1;
+    --- (line 52)
+
+====================================================================================================
+2.9 StepInfo.smali 字段段
+来源: /tmp/realdx/com/lptiyu/tanke/entity/response/StepInfo.smali
+====================================================================================================
+    1| .class public Lcom/lptiyu/tanke/entity/response/StepInfo;
+    2| .super Ljava/lang/Object;
+    3| .source "SourceFile"
+    4| 
+    5| # interfaces
+    6| .implements Landroid/os/Parcelable;
+    7| 
+    8| 
+    9| # static fields
+   10| .field public static final CREATOR:Landroid/os/Parcelable$Creator;
+   11|     .annotation system Ldalvik/annotation/Signature;
+   12|         value = {
+   13|             "Landroid/os/Parcelable$Creator<",
+   14|             "Lcom/lptiyu/tanke/entity/response/StepInfo;",
+   15|             ">;"
+   16|         }
+   17|     .end annotation
+   18| .end field
+   19| 
+   20| 
+   21| # instance fields
+   22| .field public interval:I
+   23| 
+   24| .field public list:Ljava/util/concurrent/CopyOnWriteArrayList;
+   25|     .annotation system Ldalvik/annotation/Signature;
+   26|         value = {
+   27|             "Ljava/util/concurrent/CopyOnWriteArrayList<",
+   28|             "Ljava/lang/Integer;",
+   29|             ">;"
+   30|         }
+   31|     .end annotation
+   32| .end field
+   33| 
+   34| 
+   35| # direct methods
+   36| .method public static constructor <clinit>()V
+   37|     .registers 1
+   38| 
+   39|     .line 1
+   40|     new-instance v0, Lcom/lptiyu/tanke/entity/response/StepInfo$1;
+   41| 
+   42|     invoke-direct {v0}, Lcom/lptiyu/tanke/entity/response/StepInfo$1;-><init>()V
+   43| 
+   44|     sput-object v0, Lcom/lptiyu/tanke/entity/response/StepInfo;->CREATOR:Landroid/os/Parcelable$Creator;
+   45| 
+   46|     return-void
+   47| .end method
+   48| 
+   49| .method public constructor <init>()V
+   50|     .registers 1
+    --- (line 50)
+
+====================================================================================================
+2.10 SensorInfo.smali 字段段
+来源: /tmp/realdx/com/lptiyu/tanke/entity/greendao/SensorInfo.smali
+====================================================================================================
+    1| .class public Lcom/lptiyu/tanke/entity/greendao/SensorInfo;
+    2| .super Ljava/lang/Object;
+    3| .source "SourceFile"
+    4| 
+    5| 
+    6| # instance fields
+    7| .field public ax:F
+    8| 
+    9| .field public ay:F
+   10| 
+   11| .field public az:F
+   12| 
+   13| .field public gx:F
+   14| 
+   15| .field public gy:F
+   16| 
+   17| .field public gz:F
+   18| 
+   19| .field public lat:F
+   20| 
+   21| .field public lng:F
+   22| 
+   23| .field public time:J
+   24| 
+   25| 
+   26| # direct methods
+   27| .method public constructor <init>()V
+   28|     .registers 1
+   29| 
+   30|     .line 11
+   31|     invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+   32| 
+   33|     return-void
+   34| .end method
+   35| 
+    --- (line 35)
+
+====================================================================================================
+2.11 LocalDirectionRunRecord.smali 中 step/shake/perStep/sensor_path 字段
+来源: /tmp/realdx/com/lptiyu/tanke/entity/greendao/LocalDirectionRunRecord.smali
+====================================================================================================
+   66| .field public needCheckGeeTest:Z
+   67| 
+   68| .field public path:Ljava/lang/String;
+   69| 
+   70| .field public perStep:Ljava/lang/String;
+   71| 
+   72| .field public point_type_str:Ljava/lang/String;
+   73| 
+   74| .field public randomCheck:D
+   75| 
+   76| .field public randomFace:D
+   77| 
+   78| .field public randomFaceList:Ljava/lang/String;
+   79| 
+   80| .field public record_str:Ljava/lang/String;
+   81| 
+   82| .field public runCheck:Ljava/lang/String;
+   83| 
+   84| .field public runZoneId:J
+   85| 
+   86| .field public runZoneName:Ljava/lang/String;
+   87| 
+   88| .field public schoolId:J
+   89| 
+   90| .field public sensor_path:Ljava/lang/String;
+   91| 
+   92| .field public session_id:Ljava/lang/String;
+   93| 
+   94| .field public shake_num:I
+   95| 
+   96| .field public showType:I
+   97| 
+   98| .field public startTime:J
+   99| 
+  100| .field public start_face_verify:Z
+  101| 
+  102| .field public step_num:I
+  103| 
+  104| .field public stop_face_verify:Z
+  105| 
+  106| .field public termId:J
+    --- (line 106)
+
+====================================================================================================
+2.12 RunHelpData.smali 中传感器/步长/GPS/风控字段
+来源: /tmp/realdx/com/lptiyu/tanke/entity/RunHelpData.smali
+====================================================================================================
+   20| 
+   21| # instance fields
+   22| .field public android_gps_max_distance:F
+   23| 
+   24| .field public android_gps_process_precision:F
+   25| 
+   26| .field public android_gps_start_precision:F
+   27| 
+   28| .field public authStatus:I
+   29| 
+   30| .field public auth_num:I
+   31| 
+   32| .field public cache_time:J
+   33| 
+   34| .field public capture_config:Lcom/lptiyu/tanke/entity/CaptureConfig;
+   35| 
+   36| .field public event_info:Lcom/lptiyu/tanke/entity/response/EventInfo;
+   37| 
+   38| .field public face_img:Ljava/lang/String;
+   39| 
+   40| .field public freerun_status:I
+   41| 
+   42| .field public gyp_banner:Ljava/lang/String;
+   43| 
+   44| .field public gyp_url:Ljava/lang/String;
+   45| 
+   46| .field public gyroscope_type:I
+   47| 
+   48| .field public in_white_list:I
+   49| 
+   50| .field public is_capture_zone:I
+   51| 
+   52| .field public is_check_deepkonw:I
+   53| 
+   54| .field public is_check_face:I
+   55| 
+   56| .field public is_check_geedevice:I
+   57| 
+   58| .field public is_check_geetest:I
+   59| 
+   60| .field public is_check_shumeng:I
+   61| 
+   62| .field public is_check_time:I
+   63| 
+   64| .field public is_face:I
+    --- (line 64)
+  120| .field public role:I
+  121| 
+  122| .field public run_check:Ljava/util/ArrayList;
+  123|     .annotation system Ldalvik/annotation/Signature;
+  124|         value = {
+  125|             "Ljava/util/ArrayList<",
+  126|             "Lcom/lptiyu/tanke/entity/CheatMonitoringRule;",
+  127|             ">;"
+  128|         }
+  129|     .end annotation
+  130| .end field
+    --- (line 130)
+  170| .field public set_point_type:I
+  171| 
+  172| .field public snt_popup_enabled:I
+  173| 
+  174| .field public stepLength:F
+  175| 
+  176| .field public term_end_time:J
+  177| 
+  178| .field public term_id:J
+    --- (line 178)
+
+====================================================================================================
+2.13 助手端 RunSession.java（提交字段与 step_info 生成）
+来源: /root/workspace/lerun/java/com/lerun/mock/nr/RunSession.java
+====================================================================================================
+ 3945|         }
+ 3946|         Map<String, String> m = new LinkedHashMap<>();
+ 3947|         // end_time 必须是「提交这一刻」，不是开跑那一刻。
+ 3948|         // 写成 serverTs（开跑时间）的话，服务端看到结束时间比现在还早好几分钟，
+ 3949|         // 直接判异常 —— 这也是 status=23 的来源之一。
+ 3950|         long nowForSubmit = client.nowSec();
+ 3951|         m.put("distance", String.format(java.util.Locale.US, "%.2f", track.distanceKm));
+ 3952|         m.put("start_time", String.valueOf(nowForSubmit - usedTime));
+ 3953|         m.put("end_time", String.valueOf(nowForSubmit));
+ 3954|         m.put("used_time", String.valueOf(usedTime));
+ 3955|         m.put("step_num", String.valueOf(Math.round(track.distanceKm * 1000 / 0.5)));
+ 3956|         m.put("step_info", stepInfoJson(track.distanceKm, usedTime));
+ 3957|         m.put("game_id", rule.optString("game_id", ""));
+ 3958|         m.put("term_id", rule.optString("term_id", ""));
+ 3959|         m.put("record_file", recordFileKey);
+ 3960|         m.put("record_img", recordImgKey == null ? "" : recordImgKey);
+ 3961|         m.put("file_img", fileImgKey == null ? "" : fileImgKey);
+ 3962|         m.put("record_str", LpCrypto.md5(plainTrack));
+ 3963| 
+ 3964|         // ---- 本地表里有、之前没传的三个字段 ----
+ 3965|         //
+ 3966|         // 依据是本地表 LOCAL_DIRECTION_RUN_RECORD 的建表语句，它比提交字段多出
+ 3967|         //   SESSION_ID TEXT / SHAKE_NUM INTEGER / DEVICE_STATUS TEXT
+ 3968|         // 这三个从来没出现在 stopRun 的 38 个字段里。
+ 3969|         // session_id 最可能是 getTimestamp 下发的那串 str（和 lp46 用的同一个）。
+ 3970|         m.put("session_id", timeStr == null ? "" : timeStr);
+ 3971| 
+ 3972|         // ---- 人脸状态这一整组，之前全都没传 ----
+ 3973|         //
+ 3974|         // 本地表有 FACE_VERIFY_STATUS / FACE_AUTH_STATUS /
+ 3975|         // START_FACE_VERIFY / MIDDLE_FACE_VERIFY / STOP_FACE_VERIFY /
+    --- (line 3975)
+ 4045|         String timeType = "3";
+ 4046|         try {
+ 4047|             JSONArray rt = rule.optJSONArray("running_time");
+ 4048|             JSONObject r0 = rt == null ? null : rt.optJSONObject(0);
+ 4049|             if (r0 != null) {
+ 4050|                 String t = r0.optString("time_type", "");
+ 4051|                 if (t.length() > 0) timeType = t;
+ 4052|             }
+ 4053|         } catch (Throwable ignored) { }
+ 4054|         m.put("time_type", timeType);
+ 4055|         m.put("new_time_type", timeType);
+ 4056|         m.put("shake_num", "0");
+ 4057|         m.put("device_status", "1");
+ 4058|         // 轨迹点数单独报一份，服务端做坐标校验时可能要用
+ 4059|         m.put("total_lat_lng_count", String.valueOf(track.points.size()));
+ 4060|         m.put("valid_lat_lng_count", String.valueOf(track.points.size()));
+ 4061|         int totalPoints = 0;
+ 4062|         try {
+    --- (line 4062)
+ 4204|     private static String stepInfoJson(double km, int usedSec) {
+ 4205|         int[] list = TrackGen.stepInfo(km, usedSec);
+ 4206|         StringBuilder sb = new StringBuilder("{\"interval\":60,\"list\":[");
+ 4207|         for (int i = 0; i < list.length; i++) {
+ 4208|             if (i > 0) sb.append(',');
+ 4209|             sb.append(list[i]);
+ 4210|         }
+ 4211|         return sb.append("]}").toString();
+ 4212|     }
+ 4213| 
+ 4214|     // ------------------------------------------------------------ 规则校验
+ 4215| 
+    --- (line 4215)
+
+====================================================================================================
+2.14 助手端 TrackGen.java（stepInfo 分配算法）
+来源: /root/workspace/lerun/java/com/lerun/mock/nr/TrackGen.java
+====================================================================================================
+  579|         return Math.round(v * 1e8) / 1e8;
+  580|     }
+  581| 
+  582|     // ------------------------------------------------------------ 步频
+  583| 
+  584|     /**
+  585|      * 步数分配。真实记录里 step_num 是 0 也有效，但既然服务端下发了
+  586|      * stepLength=0.5，就按 距离/0.5 给一个合理值。
+  587|      */
+  588|     static int[] stepInfo(double distanceKm, int usedSec) {
+  589|         int total = (int) Math.round(distanceKm * 1000 / 0.5);
+  590|         int mins = Math.max(1, usedSec / 60);
+  591|         int[] list = new int[mins];
+  592|         java.util.Random r = new java.util.Random(Double.doubleToLongBits(distanceKm) ^ usedSec);
+  593|         int base = total / mins;
+  594|         int acc = 0;
+  595|         for (int i = 0; i < mins; i++) {
+  596|             // 每分钟步数有 ±6% 的波动，不是整齐的等分
+  597|             double wobble = 0.94 + r.nextDouble() * 0.12;
+  598|             list[i] = Math.max(1, (int) Math.round(base * wobble));
+  599|             acc += list[i];
+  600|         }
+  601|         // 最后一分钟把差额补回来，保证总数对上
+  602|         list[mins - 1] = Math.max(1, list[mins - 1] + (total - acc));
+  603|         return list;
+  604|     }
+  605| }
+    --- (line 605)
+
+====================================================================================================
+2.15 项目文档：客户端反作弊实证（步数 / 晃动字段）
+来源: /sdcard/Download/DSH-Go/步道乐跑项目/01-文档/步道乐跑-客户端反作弊实证-20261214.md
+====================================================================================================
+  122| ## 4　会被上传的「身体数据」
+  123| 
+  124| | 字段 | 来源 | 模拟定位时的值 |
+  125| |---|---|---|
+  126| | `step_num` | 计步传感器回调 `RunHelper.b(I)` 自增（`smali:5946`） | **0**（手机静止，无计步事件） |
+  127| | `shake_num` | 加速度传感器摇动计数（`smali:6382`） | **0** |
+  128| | `used_time` | 会话时钟 | 正常 |
+  129| | 轨迹点 | 定位回调 | 正常 |
+  130| 
+  131| 两个 0 是模拟定位唯一真正的破绽 —— 但它们**只有在学校配了对应判定维度时才会被用**。
+  132| 本校没配，历史几次模拟定位都正常入库。
+    --- (line 132)
+
+====================================================================================================
+2.16 项目文档：作弊判定与风控（步长/GPS 参数）
+来源: /sdcard/Download/DSH-Go/步道乐跑项目/01-文档/步道乐跑-作弊判定与风控.txt
+====================================================================================================
+   55| is_location_white_list 0     定位白名单（在名单里就不校验定位）
+   56| is_sim_white_list      0     模拟器白名单
+   57| 
+   58| —— 2.3 行为特征 ——
+   59| 
+   60| gyroscope_type         "1"   陀螺仪校验类型
+   61|                               打开时官方 App 会上传 run_gyroscope 数据
+   62|                               （dex 里有 Public/Upload/file/run_gyroscope/ 路径）
+   63| stepLength             0.5   步长，用于把距离换算成步数
+   64| android_gps_max_distance  30 单次打点允许最大位移（米），跳点超过就判异常
+   65| android_gps_level      0     GPS 等级
+   66| android_gps_log_precision 100
+   67| android_gps_process_precision 100
+   68| android_gps_start_precision 30
+   69| ios_* 同四项，值不同（ios_gps_max_distance=20）
+   70| 
+   71| —— 2.4 作弊项配置 ——
+   72| 
+   73| android_cheats         []     ⭐ 安卓端作弊判定项列表
+   74|                               本校是空数组，等于一项都没配。
+   75|                               这是学校/跑区后台可配的字段，
+    --- (line 75)
+
+====================================================================================================
+2.17 项目文档：跑步规则总表（stepLength / android_gps_*）
+来源: /sdcard/Download/DSH-Go/步道乐跑项目/01-文档/步道乐跑-跑步规则总表-20261214.md
+====================================================================================================
+   68| | `max_distance`（顶层） | `0.0` | 顶层那个是**废弃字段**，别看 |
+   69| | `min_distance`（顶层） | `0.0` | 同上，废弃 |
+   70| | `stepLength` | `0.5` | 步长，用于步数→距离换算 |
+   71| 
+   72| ---
+    --- (line 72)
+  145| | 字段 | 本机实测 | 说明 |
+  146| |---|---|---|
+  147| | `android_cheats[]` | `[]` 空 | **展示用**，不执行（旧结论成立） |
+  148| | `android_gps_level` | `0` | GPS 等级要求 |
+  149| | `android_gps_max_distance` | `30.0` | 单点最大跳变（米） |
+  150| | `android_gps_start_precision` | `30.0` | 起跑精度要求 |
+  151| | `android_gps_log_precision` | `100.0` | 日志点精度 |
+  152| | `android_gps_process_precision` | `100.0` | 处理精度 |
+  153| | `is_check_shumeng` | `0` | 数盟设备指纹检测**关** |
+    --- (line 153)
+
+================================================================================
+三、补充：传感器类型与混淆说明
+================================================================================
+- Android sensor type 常量：
+    1 = TYPE_ACCELEROMETER（加速度）
+    3 = TYPE_ORIENTATION（方向，d2.smali 用于地图标记旋转，不是晃动/步频）
+    4 = TYPE_GYROSCOPE（陀螺仪）
+    5 = TYPE_LIGHT（光感，ba/b.smali 用于屏幕亮度相关）
+    18 = TYPE_STEP_DETECTOR（计步探测器）
+- z9/a/b 是官方检测手机运动/摇晃的主路径；d2.smali（方向传感器）和 ba/b.smali（光感）
+  不属于本主题。
+- RunHelper 的字段命名很简略：
+    l   = 总步数（step_num）
+    w1  = 有定位时的步数（在 stopRun 结果/规则检查里用）
+    m   = 晃动次数（shake_num）
+    o1  = 活动状态等级（由加速度模长 MAD 分 0/1/2/3 档）
+    y1  = 当前位置对象，非空才累加 w1
+    l1  = StepInfo（interval + 每分钟步数列表）
+    M0()= 跑步进行中的判断
+- 说明：以上代码与参数来自样本版本的脱壳真 dex；不同版本/机型可能有差异。
+================================================================================

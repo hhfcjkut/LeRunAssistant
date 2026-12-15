@@ -1,0 +1,23 @@
+# ARTICLE_ENTITY
+
+表名: `ARTICLE_ENTITY`
+
+字段数: 13
+
+| 字段 | 类型 |
+|---|---|
+| _id | INTEGER |
+| TYPE | INTEGER |
+| CATEGORY | TEXT |
+| TITLE | TEXT |
+| COVER | TEXT |
+| URL | TEXT |
+| SHARE_URL | TEXT |
+| PUBLISH_TIME | TEXT |
+| CREATE_TIME | INTEGER |
+| IS_STICK | INTEGER |
+| VIEW_NUM | TEXT |
+| IS_VERIFY_URL | INTEGER |
+| IS_SHOW_COMMENT | INTEGER |
+
+> 本表数据行数见 01-文档/步道乐跑-私有目录全量挖掘报告-20261214.md

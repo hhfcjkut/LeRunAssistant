@@ -1,0 +1,24 @@
+# SCHOOL_AD_RESPONSE
+
+表名: `SCHOOL_AD_RESPONSE`
+
+字段数: 14
+
+| 字段 | 类型 |
+|---|---|
+| _id | INTEGER |
+| UID | INTEGER |
+| TYPE | INTEGER |
+| URL | TEXT |
+| ADVERT_URL | TEXT |
+| CAROUSEL_TYPE | INTEGER |
+| WEIGHT | TEXT |
+| JUMP_TYPE | INTEGER |
+| MINI_PROGRAM_ID | TEXT |
+| START_TIME | INTEGER |
+| END_TIME | INTEGER |
+| COUNT_DOWN | INTEGER |
+| CYCLE | INTEGER |
+| PATH | TEXT |
+
+> 本表数据行数见 01-文档/步道乐跑-私有目录全量挖掘报告-20261214.md
