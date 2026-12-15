@@ -1,6 +1,6 @@
 # 乐跑助手 · LeRunAssistant
 
-> 作者：[b站-天罗山处](https://space.bilibili.com/) · 本软件永久免费，无任何收费版本
+> 作者：[b站-天罗山处](https://space.bilibili.com/3546754635008060) · 本软件永久免费，无任何收费版本
 
 ---
 
