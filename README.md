@@ -45,7 +45,7 @@
 | `locked/source-neutral.locked` | 中性源码片段归档（加密） |
 | `README.md`、`LICENSE`、`.gitignore` | 说明与许可 |
 
-安装包（加密）在 GitHub Releases：最新 `v11.7.0-locked`，历史 `v11.0.0-locked`、`v9.0.0-locked`。
+安装包（加密）在 GitHub Releases：最新 `v11.8.2-locked`，历史 `v11.0.0-locked`、`v9.0.0-locked`。
 
 ---
 
@@ -58,3 +58,5 @@
 - [晃动/步频检测：代码与参数](docs/step-frequency-20261215.txt)
 
 加密结构说明见 [`docs/encryption.md`](docs/encryption.md)。
+
+更新记录：[V11.8.2](docs/updates/v11.8.2.md)
