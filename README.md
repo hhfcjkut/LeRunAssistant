@@ -45,7 +45,7 @@
 | `locked/source-neutral.locked` | 中性源码片段归档（加密） |
 | `README.md`、`LICENSE`、`.gitignore` | 说明与许可 |
 
-安装包（加密）在 GitHub Releases：最新 `v13.0.0-locked`，历史 `v11.0.0-locked`、`v9.0.0-locked`。
+安装包（加密）在 GitHub Releases：最新 `v14.0.0-locked`，历史 `v11.0.0-locked`、`v9.0.0-locked`。
 
 ---
 
@@ -59,4 +59,4 @@
 
 加密结构说明见 [`docs/encryption.md`](docs/encryption.md)。
 
-更新记录：[V13](docs/updates/v13.md) · [V11.8.2](docs/updates/v11.8.2.md)
+更新记录：[V14](docs/updates/v14.md) · [V13](docs/updates/v13.md) · [V11.8.2](docs/updates/v11.8.2.md)
